@@ -1,193 +1,362 @@
-# ECS 控制台
+<div align="center">
 
-一个阿里云 ECS 管理面板，可以查看实例状态和流量，并按设置在流量达到阈值时自动关机。
+<img src="image/hero-banner.jpg" alt="ECS Controller Hero Banner" width="100%" />
 
-> 阿里云流量数据可能存在延迟，自动关机不能保证绝对不会产生额外费用。请保留余量，并关注面板中的异常提示。
+# ECS Controller — 阿里云 ECS & CDT 智能流量守卫与多机编排控制台
 
-## 主要功能
+**三口径流量熔断 · 4 步向导无损换 EIP（含共享带宽包） · 时刻表/按月换班 · 单机保活 · 多域名 DNS · 独立 Bark 推送**
 
-- 查看实例状态、规格、公网 IP 和流量。
-- 同时查看每台实例的流量（CMS）和账号流量（CDT），支持流量超限告警或自动关机。
-- 创建、启动、停止和释放 ECS，以及更换由面板创建并管理的弹性公网 IP（EIP）。
-- 定时开关机、停机保活和每月自动开机。
-- Telegram、邮件、接口回调（Webhook）通知和每日流量摘要，支持 Telegram 远程控制。
-- 自动将公网 IP 同步到 Cloudflare 域名（DDNS）。
-- 查看余额和消费账单，支持 Passkey 登录、自定义名称和 Logo。
-- 加密数据备份与恢复；恢复前请阅读[当前限制](#备份与恢复)。
+[![Docker Image](https://img.shields.io/badge/Docker%20Hub-kori1c%2Fecs--controller-0ea5e9?logo=docker&logoColor=white)](https://hub.docker.com/r/kori1c/ecs-controller)
+[![Platform](https://img.shields.io/badge/Arch-linux%2Famd64%20%7C%20linux%2Farm64-10b981?logo=linux&logoColor=white)](https://github.com/Kori1c/ecs-controller/actions)
+[![Stack](https://img.shields.io/badge/Stack-Go%201.26%20%2B%20SQLite%20%2B%20Vue%203-f59e0b?logo=go&logoColor=white)](#核心功能全景)
+[![License](https://img.shields.io/badge/License-MIT-8b5cf6)](LICENSE)
 
-## 部署
+</div>
 
-准备一台 Linux 服务器，安装并启动 **Docker（含 Docker Compose）**，同时安装 **Git 和 curl**。当前用户需要有运行 Docker 的权限。
+> **特性演进与开源致谢**
+> - 本项目采用单二进制 Go + SQLite 架构，支持三口径流量校验、费用中心精度对齐、Docker 在线镜像平滑更新与一键晶砂打码设计。
+> - 编排与运维套件同时参考融合了 **[`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management)（`main` 主分支）** 的核心设计思路（4 步向导无损换 IP 与共享带宽包入组、一日一轮/一月一轮排班与空档停机、单机保活运行窗口、显式多域名 DNS 绑定、纯 POSIX 探针与独立 Bark 推送），特此致谢。
 
-### 1. 安装服务
+---
 
-在服务器上执行：
+## 界面实机预览
+
+> 注：以下所有实机界面截图均基于 **RFC 5737 / RFC 2606 标准演示地址**（`203.0.113.x`、`198.51.100.x`、`example.com`）本地渲染，不含任何真实云资源数据。
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/01-dashboard-dark.png" alt="暗色流量总览面板" />
+      <br /><sub><b>暗色指挥台主题</b> · 多流量池独立护栏、24h/30d 趋势与跨币种账单汇总</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/02-dashboard-masked-light.png" alt="亮色主题与一键晶砂打码" />
+      <br /><sub><b>暖昼亮色主题 + 一键打码</b> · 晶砂遮罩自动隐藏全部 IP、密钥、域名与备注</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/03-instances-cards.png" alt="实例卡片视图与归属状态" />
+      <br /><sub><b>实例卡片视图</b> · 归属标签、关联域名、节省停机告警、旧 IP 一键回退与拖拽排序</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/04-eip-wizard.png" alt="4 步向导式无损更换 EIP" />
+      <br /><sub><b>4 步无损换 EIP 向导</b> · 12 项云端属性核对、共享带宽包自动入包与旧 IP 保留回退</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/05-rotation-keepalive.png" alt="联合换班时刻表与流量整点均衡" />
+      <br /><sub><b>联合换班 & 整点流量均衡</b> · 24h 时刻表、1–31 日排班、只停不拉与单机保活</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/06-dns-bindings.png" alt="显式多域名 DNS 绑定管理" />
+      <br /><sub><b>显式多域名 DNS 绑定</b> · 多域名自由绑定单机或编排组，停机/换 IP 期间绝不写空</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><b>点击展开查看：四通道事件分发矩阵与独立 Bark 推送配置预览</b></summary>
+<br />
+<p align="center">
+  <img src="image/07-bark-notifications.png" alt="通知分发矩阵与 Bark 独立通道" width="92%" />
+</p>
+</details>
+
+---
+
+## 核心功能全景
+
+| 模块分类 | 核心能力说明 |
+| :--- | :--- |
+| **三口径流量监测 & POSIX 探针** | 融合 **CDT 账号官方账单口径** + **CMS 实例混合窗口（3600s + 60s）** + **60 秒级纯 POSIX 本地探针**（`#!/bin/sh` 零 Bash 依赖，兼容 Debian / Ubuntu / Alpine / RHEL；自动配置 `vnstat` 1 分钟落盘与北京时间自然月对齐，支持独立 EIP 出站与共享带宽包 `max(rx, tx)` 口径切换、初始偏移校准、峰值账本防重置与异常尖峰护栏）。 |
+| **多级熔断 & 智能节省停机** | 支持 **停机并通知**、**不断电软熔断（解绑 EIP / 独占安全组拦截出站）** 与 **仅告警**；支持全局及实例级独立设置 `StopCharging`（节省停机）或 `KeepCharging`，不支持节省停机时自动回退普通停机并显示「停机仍计费」提醒，网络超时绝不盲目重放。 |
+| **4 步向导无损更换 EIP** | 先读取云端 **12 项配置**（`BGP`/`BGP_PRO` 线路、计费方式、独立基准带宽、资源组、删除保护、共享带宽包 `CommonBandwidthPackage`）生成签名核对单；新 EIP 绑定后自动加入原共享带宽包并同步全部关联 DNS；支持 **先保留旧 IP（可一键无损回退或确认后释放）** 与 **换完立即释放**，断点可续。 |
+| **联合换班 & 整点流量均衡** | **联合换班（Shift）**：支持一日一轮 `00:00–24:00` 时刻表、一月一轮 `1–31` 日排班（可叠加每日运行窗）与固定小时轮换，支持一键平摊、空档期全组停机待命、连续 3 次且超 180 秒启动卡死自动顺延接替。<br>**流量均衡（Balance）**：支持 `1/3/6/12/24` 小时整点网格评估、「立即均衡」及每成员下班策略（`keep` 只停不拉 / `stop` 自动停机），启停过渡期每 10 秒快轮询收敛。 |
+| **单机保活 & 运行窗口** | 按单台实例独立设置每日时间窗口（支持 `24:00` 与跨零点如 `20:00–06:00`）和每月日期窗口（`1–31` 日，小月自动对齐月末）的交集运行；窗口外静默停机不误报异常告警，入编排组自动让位防互搏。 |
+| **显式多域名 DNS 绑定** | 支持 **Cloudflare / 阿里云 DNS / 腾讯云 DNSPod / 华为云 DNS**；多条子域名或根域名 `@` 可绑定至任意单机或编排组，支持拖拽排序与手动校验同步；停机、空档或换 IP 过渡期间自动保持原有效解析，绝不写入空记录。 |
+| **抢占式（Spot）创建与重建** | 向导创建按量/抢占式实例（`NoSpot` / `SpotAsPriceGo` / `SpotWithPriceLimit`），支持保存为重建模板；监测到阿里云回收时自动按模板重建、复用原 EIP 并迁移域名与保活绑定。 |
+| **费用中心（BSS）与预算风控** | 支持中国站（CNY）与国际站（USD）余额查询、月度消费、近 7/14/30 天账单明细、同主账号多密钥自动去重、余额低告警、月度预算上限与按天线性外推保护。 |
+| **通知中心、Open API & 备份** | 支持 **SMTP 邮件**、**Telegram 双向控机 Bot**、**独立 Bark 推送通道**（支持自建服务、分组、铃声、HTTP Basic Auth）与 **企业微信 / 钉钉 / 飞书 / Server酱 Webhook**；内置分级 API Key（含 iOS Scriptable 小组件 `/api/v1/widget/summary`）与 Argon2id 跨机自动重加密备份（`.ecsbkp`）。 |
+
+---
+
+## 快速部署与升级
+
+### 方式一：一键脚本安装 / 升级（推荐，支持面板在线更新）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Kori1c/ecs-controller/main/install.sh \
-  | env ECS_COOKIE_SECURE=0 bash
+curl -fsSL https://raw.githubusercontent.com/Kori1c/ecs-controller/main/install.sh | bash
 ```
 
-安装脚本默认将项目放到 `~/ecs-controller`，下载现成镜像并启动服务，不会在服务器上编译。
-
-### 2. 开启 IP 访问
-
-服务默认只允许服务器本机访问。在安装目录的 [docker-compose.yml](./docker-compose.yml) 中，将端口映射 `"127.0.0.1:43211:8080"` 改为 `"43211:8080"`，其他内容保持不变，然后在服务器上执行：
-
-```bash
-cd ~/ecs-controller
-ECS_COOKIE_SECURE=0 ./deploy.sh
-```
-
-在服务器的云安全组中放行 TCP `43211`，建议只允许自己的 IP 访问。初始化时以这次启动显示的 `Setup token` 为准。
-
-### 3. 打开面板
-
-在浏览器访问 **`http://服务器IP:43211`**，将“服务器IP”替换为实际地址。
-
-**建议正式使用时配置 HTTPS 域名访问，避免密码和账号信息以明文传输。**使用 HTTPS 时应启用 `ECS_COOKIE_SECURE=1`；Passkey 登录需要证书有效的 HTTPS 域名。
-
-修改端口映射会产生本地部署配置改动，当前在线更新会拒绝覆盖这类改动，详见[在线更新](#在线更新)。
-
-## 第一次使用
-
-1. 保存安装脚本最后显示的 `Setup token`（初始化 token）。
-2. 在浏览器打开面板，输入 token 并设置管理员密码。系统最低要求 6 位，建议使用较长、独立的密码。
-3. 按下面的[权限说明](#阿里云权限)准备阿里云子账号，再进入“账号管理”添加账号、区域和可用流量。
-4. 点击“测试账号”，按各项结果补充权限，再保存账号。系统会同步所选区域下的实例。
-5. 进入“系统设置 → 流量保护”设置阈值和动作，在“通知中心”配置通知并发送测试消息。
-
-### 初始化 token 忘记了怎么办
-
-通过上述安装脚本部署时，在服务器上执行：
+启动后脚本会输出首次初始化口令（`ECS_SETUP_TOKEN`），也可随时在宿主机读取：
 
 ```bash
 docker exec ecs-controller printenv ECS_SETUP_TOKEN
 ```
 
-如果没有输出，说明服务可能自行生成了 token，再查看日志，并使用最近一次启动时显示的 token：
+默认仅监听宿主机回环 `http://127.0.0.1:43211`（推荐配合反向代理 HTTPS 或 SSH 隧道访问；如需公网直连请配置云安全组白名单）。
+
+### 方式二：单容器独立 Docker Compose 部署（无需挂载 `docker.sock`）
+
+若不需要面板内置在线更新服务，也可仅运行无特权主容器：
 
 ```bash
-docker logs ecs-controller 2>&1 | grep '初始化 token'
+mkdir -p ~/ecs-controller && cd ~/ecs-controller
+cat > docker-compose.yml <<'EOF'
+services:
+  ecs-controller:
+    image: docker.io/kori1c/ecs-controller:latest
+    container_name: ecs-controller
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:43211:8080"
+    volumes:
+      - controller_data:/var/lib/ecs-controller
+    environment:
+      TZ: Asia/Shanghai
+      ECS_DATA_DIR: /var/lib/ecs-controller
+      ECS_HTTP_ADDR: :8080
+      ECS_COOKIE_SECURE: "0"          # 若通过 HTTPS 反向代理访问可改为 "1"
+      ECS_MONITOR_INTERVAL: "60"      # 后台巡检周期（秒）
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  controller_data:
+EOF
+
+docker compose up -d
 ```
 
-token 只用于首次初始化，不是管理员登录密码，也不能用于重置已设置的管理员密码。不要公开 token 或包含 token 的日志。
-
-### 忘记管理员密码
-
-无需删除数据或重装。使用已包含密码恢复命令的版本，在服务器的 Bash 终端执行：
+### 平滑升级与常用维护命令
 
 ```bash
-read -r -s -p '新管理员密码（至少 6 位）：' ECS_NEW_PASSWORD; printf '\n'
-printf '%s' "$ECS_NEW_PASSWORD" | docker exec -i ecs-controller /app/ecs-controller reset-password
-unset ECS_NEW_PASSWORD
+# 使用一键脚本平滑拉取预构建镜像升级（保留全部账号、历史流量与加密凭据）
+curl -fsSL https://raw.githubusercontent.com/Kori1c/ecs-controller/main/install.sh | bash
+
+# 单容器模式无损升级
+docker compose pull && docker compose up -d
+
+# 忘记管理员密码时在宿主机重置（需以容器内 ecs-controller 用户执行）
+docker exec -it -u ecs-controller ecs-controller ecs-controller reset-password
+
+# 存活与巡检就绪检查（可接入 Uptime Kuma）
+curl -fsS http://127.0.0.1:43211/healthz
+curl -fsS http://127.0.0.1:43211/readyz
 ```
 
-输入时不会显示密码，密码也不会写进命令参数或历史。重置会开启密码登录，使旧登录会话失效；账号、配置、历史数据和 Passkey 均会保留。此命令必须有服务器 Docker 操作权限，网页没有公开重置入口。若提示不支持该命令，请先更新程序，不要删除数据卷。
+---
 
-重复部署默认复用同一部署项目现有容器的初始化 token；显式设置 `ECS_SETUP_TOKEN` 时以指定值为准。系统已经初始化后，应使用管理员密码或 Passkey 登录，而不是再填 token。
+## 阿里云 RAM 子账号权限配置（可直接复制）
 
-## 阿里云权限
+强烈建议**不要使用阿里云主账号 AccessKey**，请前往阿里云控制台创建专用 RAM 子账号并按需授予最小权限：
 
-创建一个专门给本项目使用的 RAM 用户（阿里云子账号），不要使用主账号密钥，也不需要授予管理员权限。
+1. 登录 [阿里云 RAM 访问控制控制台](https://ram.console.aliyun.com/)（国际站同样适用）。
+2. 进入 **权限管理 → 权限策略 → 创建权限策略 → 脚本编辑**，复制下方对应 JSON 粘贴保存（例如命名为 `CDTECSControllerPolicy`）。
+3. 进入 **身份管理 → 用户 → 创建用户**，勾选 **使用永久 AccessKey 访问**，保存生成的 `AccessKey ID` 与 `AccessKey Secret`。
+4. 为该 RAM 用户点击 **添加权限**，勾选刚刚创建的自定义策略 `CDTECSControllerPolicy` 即可在面板中添加并点击「开始检测」验证权限。
 
-### 怎么添加权限
+### 方案 A：全功能推荐版自定义策略 JSON（直接复制）
 
-1. 在阿里云控制台搜索并进入“访问控制 RAM”。
-2. 创建用户，开启“OpenAPI 调用访问”，创建并保存 AccessKey ID 和 AccessKey Secret。
-3. 给这个用户“添加权限”，选择“系统策略”，按下面的完整名称搜索并添加。
-4. 将该用户的 AccessKey ID 和 AccessKey Secret 填入本面板的“账号管理”。
+> 适用场景：完整使用 **流量监控、自动关机/开机保活、联合换班、4 步无损换 EIP（含共享带宽包自动出入包）、不断电软熔断、在线改带宽、Web VNC、Spot 实例创建/回收自动重建、BSS 余额与账单明细** 全部功能。
 
-### 管理已有实例和监控流量
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeRegions",
+        "ecs:DescribeZones",
+        "ecs:DescribeImages",
+        "ecs:DescribeInstanceTypes",
+        "ecs:DescribeAvailableResource",
+        "ecs:DescribeInstances",
+        "ecs:DescribeDisks",
+        "ecs:DescribeNetworkInterfaces",
+        "ecs:DescribeSecurityGroupAttribute",
+        "ecs:DescribeInstanceVncUrl",
+        "ecs:StartInstance",
+        "ecs:StopInstance",
+        "ecs:RebootInstance",
+        "ecs:ModifyInstanceNetworkSpec",
+        "ecs:AuthorizeSecurityGroup",
+        "ecs:AuthorizeSecurityGroupEgress",
+        "ecs:RevokeSecurityGroupEgress",
+        "ecs:CreateSecurityGroup",
+        "ecs:DeleteSecurityGroup",
+        "ecs:RunInstances",
+        "ecs:DeleteInstance"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "vpc:DescribeEipAddresses",
+        "vpc:AllocateEipAddress",
+        "vpc:AssociateEipAddress",
+        "vpc:UnassociateEipAddress",
+        "vpc:ReleaseEipAddress",
+        "vpc:ModifyEipAddressAttribute",
+        "vpc:DescribeCommonBandwidthPackages",
+        "vpc:AddCommonBandwidthPackageIp",
+        "vpc:RemoveCommonBandwidthPackageIp",
+        "vpc:DescribeVpcs",
+        "vpc:DescribeVSwitches",
+        "vpc:CreateVpc",
+        "vpc:CreateVSwitch",
+        "vpc:DeleteVpc",
+        "vpc:DeleteVSwitch"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "cms:DescribeMetricList",
+        "cms:QueryMetricList",
+        "cdt:ListCdtInternetTraffic",
+        "cdt:GetCdtService"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "bss:DescribeBillOverview",
+        "bss:DescribeCashDetail",
+        "bssapi:QueryAccountBalance",
+        "bssapi:QueryBillOverview",
+        "bssapi:DescribeInstanceBill",
+        "bssapi:DescribeSplitItemBill",
+        "bssapi:QueryInstanceBill",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
 
-添加下面 3 项。名称可以直接复制搜索，点击名称可查看阿里云官方说明。
+### 方案 B：极简风控版自定义策略 JSON（仅监控 + 开关机保活/换班，不含买机器/换 IP/删实例）
 
-| 权限名称 | 用途 |
-| --- | --- |
-| [AliyunECSFullAccess](https://help.aliyun.com/zh/ram/developer-reference/aliyunecsfullaccess) | 查看和管理 ECS，支持开关机、流量超限自动关机和定时开关机 |
-| [AliyunCloudMonitorReadOnlyAccess](https://help.aliyun.com/zh/ram/developer-reference/aliyuncloudmonitorreadonlyaccess) | 读取实例流量（CMS），以及 EIP 的地址和带宽 |
-| [AliyunCDTReadOnlyAccess](https://help.aliyun.com/zh/ram/developer-reference/aliyuncdtreadonlyaccess) | 读取账号流量（CDT） |
+> 适用场景：机器已经开好，**仅需面板监控 CDT/CMS/账单流量并在超限时自动关机、执行单机保活或存量机器排班换班**，从根源禁止密钥购买新资源或释放实例。
 
-注意：这是方便配置的方案，不是权限最少的方案。`AliyunECSFullAccess` 也允许创建和删除 ECS；只授予 ECS 只读权限则无法自动关机。
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeRegions",
+        "ecs:DescribeZones",
+        "ecs:DescribeInstances",
+        "ecs:DescribeDisks",
+        "ecs:DescribeNetworkInterfaces",
+        "ecs:DescribeSecurityGroupAttribute",
+        "ecs:StartInstance",
+        "ecs:StopInstance",
+        "ecs:RebootInstance"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "vpc:DescribeEipAddresses",
+        "vpc:DescribeCommonBandwidthPackages"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "cms:DescribeMetricList",
+        "cms:QueryMetricList",
+        "cdt:ListCdtInternetTraffic",
+        "cdt:GetCdtService",
+        "bss:DescribeBillOverview",
+        "bss:DescribeCashDetail",
+        "bssapi:QueryAccountBalance",
+        "bssapi:QueryBillOverview",
+        "bssapi:DescribeInstanceBill",
+        "bssapi:DescribeSplitItemBill",
+        "bssapi:QueryInstanceBill",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
 
-### 按需添加的权限
+### 方案 C：懒人勾选官方系统策略对照表
 
-| 想使用的功能 | 额外添加的权限 |
-| --- | --- |
-| 在面板中创建实例，并自动创建网络 | [AliyunVPCFullAccess](https://help.aliyun.com/zh/ram/developer-reference/aliyunvpcfullaccess) |
-| 创建实例时使用 EIP、更换 EIP，或释放实例时清理 EIP | [AliyunEIPFullAccess](https://help.aliyun.com/zh/ram/developer-reference/aliyuneipfullaccess) |
-| 查看余额和消费账单 | [AliyunBSSReadOnlyAccess](https://help.aliyun.com/zh/ram/developer-reference/aliyunbssreadonlyaccess) |
+若不想创建自定义 JSON，也可直接在 RAM 授权界面搜索勾选以下阿里云官方系统策略：
 
-不用对应功能时，可以不添加额外权限。**VPC 权限不包含 EIP 管理权限**，需要单独添加 EIP 权限。创建实例和 EIP 可能产生费用，请按需授权。
+| 系统策略名称 | 是否必选 | 用途说明 |
+| :--- | :---: | :--- |
+| `AliyunECSFullAccess` | **必选** | 查询实例、自动关机熔断、开机保活、换班、安全组熔断、创建/释放实例 |
+| `AliyunCloudMonitorReadOnlyAccess` | **必选** | 读取云监控 CMS 实例公网出站速率与累计流量 |
+| `AliyunCDTReadOnlyAccess` | **必选** | 读取云数据传输 CDT 官方月度流量账本 |
+| `AliyunVPCReadOnlyAccess` | **必选**（若已勾 `AliyunVPCFullAccess` 可省） | 查询实例绑定的弹性公网 IP 与共享带宽包属性 |
+| `AliyunEIPFullAccess` | 按需（换 IP 必选） | 一键无损更换 EIP、解绑 EIP 软熔断、在线调整 EIP 带宽 |
+| `AliyunVPCFullAccess` | 按需（共享带宽包出入包/建机必选） | 将新 EIP 自动移入/移出共享带宽包（`CommonBandwidthPackage`）、自动创建 VPC/交换机 |
+| `AliyunBSSReadOnlyAccess` | 按需（查账单必选） | 查询账户余额、月度消费概览与近 7/14/30 天实例账单明细 |
+| `AliyunDNSFullAccess` | 按需（仅使用阿里云 DNS 时可选） | 若「域名解析」服务商选择阿里云云解析 DNS 且共用同一把密钥时勾选 |
 
-### 怎么看账号测试结果
+---
 
-- **通过**：本次查询或安全预检通过，不代表所有实例和所有功能都已授权。
-- **缺少权限**：按该项显示的名称补充权限；已添加时，检查是否限制了区域或实例。
-- **未验证**：暂时无法安全确认，不等于没有权限，不要为了消除提示而授予管理员权限。
-- **检查失败**：可能是网络、服务未开通或账号信息问题，按提示处理后重试。
+## 使用与判读要点
 
-测试不会实际开关机、创建或删除云资源。当前区域没有实例，或接口不支持安全预检时，部分操作权限会显示“未验证”。
+- **流量池独立保护逻辑**
+  - 首页总用量仅作汇总展示；每个流量池独立按 `本池有效用量 ≥ 本池配额 × 熔断百分比` 判定（如 `200 GB × 95% = 190 GB`）。通过 `sts:GetCallerIdentity` 识别同主账号指纹（仅存脱敏指纹），中国内地与非中国内地自动分池；同一主账号下若使用多把 RAM 密钥，可在账号组填写相同的「共享池名称」合并计池，不同阿里云账号切勿合并。
+  - 有效用量取本月 **CDT 官方值**、**池内去重 CMS 累计值** 与 **在线探针值** 中的最大值，并对孤立尖峰做二次样本确认；由于阿里云 CDT 无原生硬限额且云端采样有延迟，建议预留 `90%–95%` 余量并配合本地探针使用，不能承诺极端突发下绝对零超额。
+- **纯 POSIX 本地探针与共享带宽口径**
+  - 在「实例 → 详情 → 本地流量探针」可一键生成安装与卸载命令。若控制台部署在反向代理子路径下，可在「设置 → 采集与费用」填写「面板公网访问地址（`public_url`）」自动生成准确安装命令。
+  - 普通独立 EIP 默认选择 **独立 EIP（仅计出站 `tx`）**；加入阿里云共享带宽包的实例可切换为 **共享带宽包（`max(rx, tx)` 双向取大）**，安装脚本支持交互式读取面板当前云端流量作为月中初始校准偏移。
+- **4 步无损换 IP 与多域名 DNS 保护**
+  - 仅绑定独立弹性公网 IP（按量付费 `PostPaid`）的实例支持一键换 IP（实例固定公网 IP 或包年包月 EIP 会自动拦截提示）。推荐选择 **「先保留旧 IP」**，新 IP 绑定、自动加入原共享带宽包并同步关联域名后，测试满意再点「释放旧 IP」，不满意可一键无损回退原 IP（注意保留未绑定的空置 EIP 期间阿里云会收取少量占压费，测试完请及时释放）。
+- **一键打码与安全备份**
+  - 右上角「一键打码」使用晶砂图案遮盖所有 IP、密钥编号、实例 ID、域名与备注，适合社区截图交流（截图前仍请留意浏览器地址栏）。
+  - 「设置 → 外观与备份」支持导出 Argon2id + SecretBox 加密 `.ecsbkp` 备份文件，以及定时上传至 S3 / WebDAV；跨服务器导入恢复时会自动使用新实例主密钥重加密全部凭据。
 
-## 流量保护与自动化
+---
 
-“账号管理”里的**账号可用流量（GB）**是你为保护设置的额度，不是带宽，也不会自动购买流量包；请根据自己的阿里云套餐或预算填写。
+## 环境变量参考
 
-“系统设置 → 流量保护”里的**告警阈值（%）**决定何时触发动作。例如可用流量填 **190 GB**，阈值设为 **95%**，约在 **180.5 GB** 时触发。
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `ECS_IMAGE_REPOSITORY` | `docker.io/kori1c/ecs-controller` | 控制器预构建容器镜像仓库 |
+| `ECS_IMAGE_TAG` | `sha-<commit>` / `latest` | 控制器容器镜像标签 |
+| `ECS_COOKIE_SECURE` | `0` | 全站启用 HTTPS 访问时建议设为 `1` |
+| `ECS_SETUP_TOKEN` | 自动随机生成 | 首次部署初始化口令（仅未初始化前生效） |
+| `ECS_MONITOR_INTERVAL` | `60` | 后台主巡检周期（秒，最低 `30`），可在面板设置 `0–59` 秒错峰起始偏移 |
+| `ECS_TRUSTED_PROXIES` | 内网与回环网段 | 允许解析 `X-Forwarded-*` 头的受信任反向代理 IP/CIDR（逗号分隔） |
+| `ECS_UPDATE_DIR` | `/var/lib/ecs-controller/update` | 在线更新状态交换目录（留空则关闭面板在线更新） |
 
-系统取可用的 CMS、CDT 流量中较大的值判断阈值，不把两者相加。选择“自动关机并告警”才会发起关机；选择“仅发送告警”不会关机。两种流量接口都不可用时，自动保护会暂停，请及时处理异常。
+---
 
-定时开关机在账号编辑窗口中设置；停机保活、每月 1 号自动开机和费用查询在“系统设置 → 运行与费用”中设置。保活只尝试启动仍存在的实例，不会自动重建已经被回收或释放的实例。
+## 开发与回归验证
 
-**流量保护优先于保活和自动开机。**达到阈值后，保活不会再把实例拉起；定时停机也会阻止保活，直到下一次计划开机解除限制。
+```bash
+# Go 静态检查与竞态单测
+go vet ./...
+go test -race -count=1 ./...
 
-Telegram 的“接收会话编号”填写接收消息的 Chat ID：私聊中通常与自己的用户 ID 相同，但需要先向机器人发送消息；群聊填写群的 Chat ID（通常是负数），不要填个人 ID。群聊远程控制还需要配置允许操作的用户 ID，避免群成员都能控制实例。
+# 前端逻辑与隐私遮罩单测
+node --test tests/*.test.cjs
 
-## 备份与恢复
+# 多视口无头浏览器隐私泄露与响应式布局测试（需安装 playwright-core 与本地 Chrome）
+node tests/browser/privacy.cjs
+```
 
-进入“系统设置 → 备份恢复”，输入至少 8 位的备份密码，再点击“下载备份”。备份密码不会保存在系统中，请将备份文件和密码分开妥善保管。
-
-恢复时选择备份文件并输入同一个密码。**恢复会覆盖当前账号、设置和历史数据，并清除登录会话**，完成后需要使用备份中的管理员凭据重新登录。
-
-> **当前已知限制：**从另一套安装恢复后，服务重启会导致恢复的账号密钥无法读取。问题修复前，暂不建议使用网页恢复进行跨机器迁移。下载加密备份不受此限制。
-
-更换域名时，原有 Passkey 不能直接沿用。迁移前应开启密码登录，并确认记得管理员密码。
-
-## Passkey 登录
-
-进入“系统设置 → 登录安全”，点击“设置 Passkey”，以后可使用指纹、面容、系统 PIN 或安全密钥登录。
-
-注册和登录均使用证书有效的 HTTPS 域名，并始终使用注册时的域名。
-
-至少注册一个 Passkey 后才能关闭密码登录。关闭前请确认 Passkey 能正常登录，并保留管理员密码。
-
-## 在线更新
-
-进入“关于 → 版本中心”，先点击“检查更新”，确认可更新后再点击“立即更新”。版本发布不代表镜像已构建完成；显示镜像尚未就绪时，稍后重新检查即可。
-
-在线更新需要带更新服务的 Docker 部署，并且部署文件保持官方版本。更新会拉取现成镜像，不会在服务器上编译，也不会主动删除现有账号、配置和流量数据。建议更新前下载一次备份。
-
-按上述 IP 访问步骤修改端口映射后，部署目录存在本地改动，当前在线更新会拒绝执行。更新前请先备份并处理这些改动，避免端口配置被覆盖；不要强行覆盖自己的修改。
-
-如果旧版本没有在线更新功能，需要在保留自定义配置的前提下重新安装，保持安装目录不变。
-
-## 常见问题
-
-| 问题 | 建议处理方式 |
-| --- | --- |
-| 安装提示缺少 Git、Docker 或 Compose | 先补齐依赖；确认 Docker 已运行，当前用户能执行 `docker info` |
-| IP 加端口打不开面板 | 检查服务是否运行、端口映射是否已调整，以及云安全组是否允许访问 TCP `43211` |
-| 镜像下载失败或提示 `manifest unknown` | 新版本镜像可能还在构建，稍后重试；下载超时则检查服务器访问 GitHub 和 Docker Hub 的网络 |
-| CMS 或 CDT 不可用 | 先用“测试账号”检查权限；“未验证”不是无权限，数据尚未更新时可稍后再试 |
-| 无法在线更新 | 确认使用带更新服务的 Docker 部署且没有本地文件修改；镜像未就绪时稍后重试 |
-| 提示部署目录存在未提交修改 | 端口映射等自定义配置也属于本地修改；先备份并处理改动，不要强行覆盖 |
-
-## 安全提醒
-
-- 不要公开 AccessKey、AccessKey Secret、初始化 token、备份密码或包含这些信息的日志。
-- 建议使用 HTTPS 访问面板；IP 直连时，云安全组尽量只允许可信 IP 访问。
-- 只授予需要的子账号权限，不要使用主账号密钥或管理员权限。
-- 不要执行 `docker compose down -v` 或随意删除数据卷，否则可能丢失账号、配置和历史数据。
+---
 
 ## 请喝咖啡
 

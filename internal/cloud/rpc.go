@@ -40,9 +40,7 @@ func (c *RPCClient) Call(ctx context.Context, action string, params map[string]s
 			return result, nil
 		}
 		lastErr = err
-		// A timeout after a mutating RPC is ambiguous: repeating it can create
-		// duplicate VPCs, EIPs, security groups, or ECS instances. Only retry
-		// actions whose repeated execution is read-only (or explicitly safe).
+		// Only retry actions whose repeated execution is read-only.
 		if !rpcActionRetryable(action) || !retryableRPCError(err) || attempt == 2 {
 			break
 		}
@@ -81,19 +79,39 @@ func (c *RPCClient) callOnce(ctx context.Context, action string, params map[stri
 	values.Set("SignatureVersion", "1.0")
 	values.Set("Timestamp", time.Now().UTC().Format("2006-01-02T15:04:05Z"))
 	values.Set("Version", c.Version)
+	hasSecretParam := false
 	for k, v := range params {
 		if v != "" {
 			values.Set(k, v)
+			if strings.EqualFold(k, "Password") {
+				hasSecretParam = true
+			}
 		}
 	}
 
+	// Send requests containing passwords via POST form body so credentials
+	// never appear in request URLs or transport error logs.
+	method := http.MethodGet
+	if hasSecretParam {
+		method = http.MethodPost
+	}
+
 	canonical := canonicalQuery(values)
-	stringToSign := "GET&%2F&" + percentEncode(canonical)
+	stringToSign := method + "&%2F&" + percentEncode(canonical)
 	h := hmac.New(sha1.New, []byte(c.Secret+"&"))
 	_, _ = h.Write([]byte(stringToSign))
 	values.Set("Signature", base64.StdEncoding.EncodeToString(h.Sum(nil)))
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Endpoint+"?"+values.Encode(), nil)
+	var req *http.Request
+	var err error
+	if method == http.MethodPost {
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, strings.NewReader(values.Encode()))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	} else {
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, c.Endpoint+"?"+values.Encode(), nil)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +121,12 @@ func (c *RPCClient) callOnce(ctx context.Context, action string, params map[stri
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		// Transport errors include the entire signed query in url.Error.URL.
+		// Preserve the cause for timeout checks without leaking the request.
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) {
+			return nil, fmt.Errorf("%s: %w", action, requestErr.Err)
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -112,7 +136,7 @@ func (c *RPCClient) callOnce(ctx context.Context, action string, params map[stri
 	}
 	var result map[string]any
 	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("cloud response: %s: %w", strings.TrimSpace(string(body)), err)
+		return nil, fmt.Errorf("%s: invalid cloud response (HTTP %d): %w", action, resp.StatusCode, err)
 	}
 	code := stringValue(result["Code"])
 	if resp.StatusCode >= 400 || !rpcSuccessCode(code) {
@@ -166,8 +190,6 @@ func hasAPIErrorCode(err error, families ...string) bool {
 	if !errors.As(err, &apiErr) || apiErr == nil {
 		return false
 	}
-	// Transport errors contain signed URLs; AccessKeyId and Signature query
-	// parameters are not evidence of a provider authentication failure.
 	code := strings.ToLower(strings.TrimSpace(apiErr.Code))
 	for _, family := range families {
 		if code == family || strings.HasPrefix(code, family+".") {

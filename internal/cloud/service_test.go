@@ -13,13 +13,17 @@ import (
 
 func TestServicePreflightAndEIPRequestSemantics(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		action := r.URL.Query().Get("Action")
+		_ = r.ParseForm()
+		action := r.Form.Get("Action")
 		var response any
 		switch action {
 		case "DescribeInstanceTypes":
+			if r.Form.Get("InstanceTypes.1") != "ecs.test" || r.Form.Has("InstanceTypes") {
+				t.Error("incorrect repeat-list encoding")
+			}
 			response = map[string]any{"InstanceTypes": map[string]any{"InstanceType": []any{map[string]any{"InstanceTypeId": "ecs.test", "CpuArchitecture": "X86"}}}}
 		case "DescribeAvailableResource":
-			if r.URL.Query().Get("DestinationResource") == "SystemDisk" {
+			if r.Form.Get("DestinationResource") == "SystemDisk" {
 				response = map[string]any{"AvailableResources": map[string]any{"AvailableResource": []any{map[string]any{"Value": "cloud_essd", "MinSystemDiskSize": 40, "MaxSystemDiskSize": 200}}}}
 			} else {
 				response = map[string]any{"AvailableZones": map[string]any{"AvailableZone": []any{map[string]any{"ZoneId": "zone-a", "Status": "Available"}}}}
@@ -27,13 +31,19 @@ func TestServicePreflightAndEIPRequestSemantics(t *testing.T) {
 		case "DescribeImages":
 			response = map[string]any{"Images": map[string]any{"Image": []any{map[string]any{"ImageId": "img-1", "OSName": "Ubuntu 22.04", "Architecture": "x86_64"}}}}
 		case "RunInstances":
-			if r.URL.Query().Get("AllocatePublicIp") != "false" || r.URL.Query().Get("InternetMaxBandwidthOut") != "0" || r.URL.Query().Get("ClientToken") != "task-1" {
-				t.Fatalf("unexpected RunInstances parameters: %v", r.URL.Query())
+			if r.Method != http.MethodPost {
+				t.Fatalf("RunInstances with password should use POST, got %s", r.Method)
+			}
+			if r.URL.Query().Get("Password") != "" {
+				t.Fatalf("RunInstances leaked password in URL query")
+			}
+			if r.Form.Has("AllocatePublicIp") || r.Form.Has("VpcId") || r.Form.Get("SecurityGroupId") != "sg-1" || r.Form.Get("VSwitchId") != "vs-1" || r.Form.Get("InternetMaxBandwidthOut") != "0" || r.Form.Get("ClientToken") != "task-1" {
+				t.Fatalf("unexpected RunInstances parameters: %v", r.Form)
 			}
 			response = map[string]any{"InstanceId": "i-1"}
 		case "AllocateEipAddress":
-			if r.URL.Query().Get("Bandwidth") != "20" {
-				t.Fatalf("unexpected EIP bandwidth: %v", r.URL.Query())
+			if r.Form.Get("Bandwidth") != "20" {
+				t.Fatalf("unexpected EIP bandwidth: %v", r.Form)
 			}
 			response = map[string]any{"AllocationId": "eip-1", "EipAddress": "203.0.113.10"}
 		default:
@@ -454,7 +464,7 @@ func TestDescribeBillingResourcesMapsSystemDiskAndEIP(t *testing.T) {
 		case "DescribeDisks":
 			_ = json.NewEncoder(w).Encode(map[string]any{"Disks": map[string]any{"Disk": []map[string]any{{"Type": "system", "Size": 2, "Category": "cloud_auto", "Status": "In_use"}}}})
 		case "DescribeEipAddresses":
-			_ = json.NewEncoder(w).Encode(map[string]any{"EipAddresses": map[string]any{"EipAddress": []map[string]any{{"AllocationId": "eip-1", "Status": "InUse", "Bandwidth": "200"}}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"EipAddresses": map[string]any{"EipAddress": []map[string]any{{"InstanceId": "i-1", "AllocationId": "eip-1", "Status": "InUse", "Bandwidth": "200"}}}})
 		default:
 			t.Fatalf("unexpected action: %s", query.Get("Action"))
 		}
@@ -474,18 +484,18 @@ func TestDescribeBillingResourcesMapsSystemDiskAndEIP(t *testing.T) {
 	if eip.EIP == nil || eip.EIP.Count != 1 || eip.EIP.Bandwidth != 200 || eip.EIP.Status != "InUse" {
 		t.Fatalf("unexpected eip: %#v", eip)
 	}
-	if len(requests) != 2 || requests[0].Get("InstanceId") != "i-1" || requests[1].Get("InstanceId") != "i-1" || requests[1].Get("InstanceType") != "EcsInstance" {
+	if len(requests) != 2 || requests[0].Get("InstanceId") != "i-1" || requests[1].Get("AssociatedInstanceId") != "i-1" || requests[1].Get("AssociatedInstanceType") != "EcsInstance" {
 		t.Fatalf("unexpected resource lookup requests: %#v", requests)
 	}
 }
 
 func TestDescribeInstancePublicNetworksMapsEIPBandwidth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("Action") != "DescribeEipAddresses" || r.URL.Query().Get("InstanceId") != "i-1" {
+		if r.URL.Query().Get("Action") != "DescribeEipAddresses" || r.URL.Query().Get("AssociatedInstanceId") != "i-1" || r.URL.Query().Get("PageSize") != "100" {
 			t.Fatalf("unexpected EIP request: %s", r.URL.RawQuery)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"EipAddresses": map[string]any{"EipAddress": []map[string]any{{"AllocationId": "eip-1", "IpAddress": "203.0.113.20", "Bandwidth": "200"}}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"EipAddresses": map[string]any{"EipAddress": []map[string]any{{"InstanceId": "i-other", "AllocationId": "wrong"}, {"InstanceId": "i-1", "AllocationId": "eip-1", "IpAddress": "203.0.113.20", "Bandwidth": "200"}}}})
 	}))
 	defer server.Close()
 

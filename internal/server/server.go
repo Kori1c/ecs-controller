@@ -4,7 +4,10 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +16,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,33 +30,94 @@ import (
 	"github.com/Kori1c/ecs-controller/internal/inventory"
 	"github.com/Kori1c/ecs-controller/internal/notify"
 	"github.com/Kori1c/ecs-controller/internal/store"
+	"github.com/Kori1c/ecs-controller/internal/worker"
 )
 
 type Server struct {
-	Store         *store.Store
-	Cloud         cloud.Client
-	CloudFactory  func(app.Account) cloud.Client
-	DataDir       string
-	Template      string
-	SetupToken    string
-	CookieSecure  bool
-	UpdateDir     string
-	Log           *log.Logger
-	mu            sync.Mutex
-	updateMu      sync.Mutex
-	backupMu      sync.Mutex
-	previews      map[string]map[string]any
-	imageChecker  func(context.Context, string) (bool, string, error)
-	githubAPIBase string
+	Store          *store.Store
+	Cloud          cloud.Client
+	CloudFactory   func(app.Account) cloud.Client
+	DataDir        string
+	Template       string
+	SetupToken     string
+	CookieSecure   bool
+	UpdateDir      string
+	Log            *log.Logger
+	mu             sync.Mutex
+	updateMu       sync.Mutex
+	backupMu       sync.Mutex
+	githubAPIBase  string
+	imageChecker   func(context.Context, string) (bool, string, error)
+	previews       map[string]map[string]any
+	trustedProxies []*net.IPNet
 }
 
 func New(st *store.Store, dataDir, templatePath, setupToken string, client cloud.Client) *Server {
 	setupToken = strings.TrimSpace(setupToken)
-	if setupToken == "" {
+	if setupToken == "" && (st == nil || !st.IsInitialized()) {
 		setupToken = randomToken(24)
 		log.Printf("ECS_SETUP_TOKEN 未设置，本次初始化 token: %s", setupToken)
 	}
-	return &Server{Store: st, DataDir: dataDir, Template: templatePath, SetupToken: setupToken, Cloud: client, Log: log.Default(), previews: map[string]map[string]any{}}
+	srv := &Server{Store: st, DataDir: dataDir, Template: templatePath, SetupToken: setupToken, Cloud: client, Log: log.Default(), previews: map[string]map[string]any{}}
+	srv.SetTrustedProxies("127.0.0.1/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")
+	return srv
+}
+
+func (s *Server) SetTrustedProxies(raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	var nets []*net.IPNet
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, cidr, err := net.ParseCIDR(entry); err == nil {
+				nets = append(nets, cidr)
+			}
+		} else if ip := net.ParseIP(entry); ip != nil {
+			bits := 128
+			if ip.To4() != nil {
+				ip = ip.To4()
+				bits = 32
+			}
+			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	if len(nets) > 0 {
+		s.trustedProxies = nets
+	}
+}
+
+func (s *Server) isTrustedProxy(r *http.Request) bool {
+	peer := rawRemoteIP(r)
+	ip := net.ParseIP(peer)
+	if ip == nil {
+		return false
+	}
+	for _, cidr := range s.trustedProxies {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) remoteIP(r *http.Request) string {
+	if s.isTrustedProxy(r) {
+		for _, header := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
+			if raw := strings.TrimSpace(r.Header.Get(header)); raw != "" {
+				first := strings.TrimSpace(strings.Split(raw, ",")[0])
+				if ip := net.ParseIP(first); ip != nil {
+					return ip.String()
+				}
+			}
+		}
+	}
+	return rawRemoteIP(r)
 }
 
 type gzipResponseWriter struct {
@@ -116,13 +181,42 @@ func gzipHandler(next http.Handler) http.Handler {
 func (s *Server) Handler() http.Handler { return gzipHandler(http.HandlerFunc(s.handle)) }
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/healthz" {
-		s.json(w, 200, map[string]any{"ok": true, "initialized": s.Store.IsInitialized()})
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
+	if r.URL.Path == "/readyz" {
+		s.ready(w)
 		return
 	}
+	if r.URL.Path == "/healthz" {
+		s.json(w, 200, map[string]any{"ok": true, "initialized": s.Store.IsInitialized(), "version": fallback(app.Version, "dev")})
+		return
+	}
+	if r.URL.Path == "/probe/install.sh" {
+		s.handleProbeInstallScript(w, r)
+		return
+	}
+	if r.URL.Path == "/api/probe/report" {
+		s.handleProbeReport(w, r)
+		return
+	}
+	if r.URL.Path == "/api/probe/config" {
+		s.handleProbeConfig(w, r)
+		return
+	}
+	if r.URL.Path == "/api/probe/uninstall" {
+		s.handleProbeUninstall(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		s.handleV1API(w, r)
+		return
+	}
+
 	action := r.URL.Query().Get("action")
 	if action == "" && (r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/index.php") {
-		s.serveTemplate(w)
+		s.serveTemplate(w, r)
 		return
 	}
 	if action == "" && strings.HasPrefix(r.URL.Path, "/static/") {
@@ -141,7 +235,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 
 	switch action {
 	case "view":
-		s.serveTemplate(w)
+		s.serveTemplate(w, r)
 	case "check_init":
 		s.checkInit(w)
 	case "setup":
@@ -170,7 +264,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) serveTemplate(w http.ResponseWriter) {
+func (s *Server) serveTemplate(w http.ResponseWriter, r *http.Request) {
 	data, err := os.ReadFile(s.Template)
 	if err != nil {
 		s.error(w, 500, "模板读取失败")
@@ -186,8 +280,15 @@ func (s *Server) serveTemplate(w http.ResponseWriter) {
 		assetVersion = "dev"
 	}
 	data = []byte(strings.ReplaceAll(string(data), "__ASSET_VERSION__", assetVersion))
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", etag)
+	if r != nil && r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	_, _ = w.Write(data)
 }
 func (s *Server) checkInit(w http.ResponseWriter) {
@@ -200,7 +301,14 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusForbidden, "系统已完成初始化")
 		return
 	}
-	if strings.TrimSpace(r.Header.Get("X-Setup-Token")) != s.SetupToken {
+	ip := s.remoteIP(r)
+	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 {
+		s.error(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+		return
+	}
+	supplied := strings.TrimSpace(r.Header.Get("X-Setup-Token"))
+	if s.SetupToken == "" || subtle.ConstantTimeCompare([]byte(supplied), []byte(s.SetupToken)) != 1 {
+		s.Store.RecordLoginFailure(ip)
 		s.error(w, http.StatusForbidden, "初始化 token 无效")
 		return
 	}
@@ -210,8 +318,8 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	password := stringValue(data["admin_password"])
-	if len(password) < 6 {
-		s.error(w, 400, "管理员密码至少需要 6 个字符")
+	if len(password) < 6 || len(password) > 72 {
+		s.error(w, 400, "管理员密码需要 6 到 72 字节")
 		return
 	}
 	threshold := number(data["traffic_threshold"], 95)
@@ -228,7 +336,8 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		s.error(w, 500, "初始化配置保存失败")
 		return
 	}
-	s.createSession(w)
+	s.Store.ClearLoginFailures(ip)
+	s.createSession(w, r)
 	s.json(w, 200, map[string]any{"success": true})
 }
 
@@ -237,7 +346,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusForbidden, "密码登录已关闭，请使用 Passkey 登录")
 		return
 	}
-	ip := remoteIP(r)
+	ip := s.remoteIP(r)
 	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 {
 		s.error(w, 429, "登录尝试过于频繁")
 		return
@@ -253,7 +362,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Store.ClearLoginFailures(ip)
-	s.createSession(w)
+	s.createSession(w, r)
 	s.json(w, 200, map[string]any{"success": true})
 }
 
@@ -299,8 +408,30 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.passkeyRegisterFinish(w, r)
 		return
 	}
-	data, _ := readJSON(r)
+	data, decodeErr := readJSON(r)
+	if decodeErr != nil && s.mutating(action) && r.ContentLength != 0 {
+		s.error(w, 400, decodeErr.Error())
+		return
+	}
 	switch action {
+	case "upload_backup":
+		if err := s.remoteBackup(r.Context(), true); err != nil {
+			s.error(w, 400, err.Error())
+			return
+		}
+		s.json(w, 200, map[string]any{"success": true})
+	case "discover_regions":
+		s.discoverRegions(w, r, data)
+	case "simulate_traffic":
+		s.simulate(w, data)
+	case "get_insights":
+		s.insights(w, r)
+	case "save_insights":
+		s.saveInsights(w, data)
+	case "set_maintenance":
+		s.maintenance(w, data)
+	case "recent_tasks":
+		s.recentTasks(w)
 	case "get_status":
 		s.status(w)
 	case "get_config":
@@ -309,10 +440,98 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.createBackup(w, r, data)
 	case "passkey_register_start":
 		s.passkeyRegisterStart(w, r)
+	case "version_info":
+		s.versionInfo(w)
+	case "get_overview_charts":
+		s.overviewCharts(w, r.URL.Query().Get("groupKey"))
+	case "get_probe":
+		s.getProbeAction(w, r, data)
+	case "create_probe_token":
+		s.createProbeTokenAction(w, r, data)
+	case "set_probe_mode":
+		s.setProbeModeAction(w, data)
+	case "delete_probe":
+		s.deleteProbeAction(w, data)
+	case "preview_eip_replace":
+		s.previewEIPReplace(w, r, data)
+	case "start_eip_replace":
+		s.startEIPReplace(w, data)
+	case "get_eip_replace":
+		s.getEIPReplace(w, r, data)
+	case "rollback_eip_replace":
+		s.rollbackEIPReplace(w, data)
+	case "release_old_eip":
+		s.releaseOldEIP(w, data)
+	case "get_keepalives":
+		s.getKeepalives(w)
+	case "save_keepalive":
+		s.saveKeepalive(w, data)
+	case "delete_keepalive":
+		s.deleteKeepalive(w, data)
+	case "set_preferred_stop_mode":
+		s.setPreferredStopMode(w, data)
+	case "reorder_instances":
+		s.reorderInstances(w, data)
+	case "balance_rotation_group":
+		s.balanceRotationGroup(w, data)
+	case "get_dns_records":
+		s.getDNSRecords(w)
+	case "save_dns_record":
+		s.saveDNSRecord(w, data)
+	case "bind_dns_record":
+		s.bindDNSRecord(w, data)
+	case "delete_dns_record":
+		s.deleteDNSRecord(w, data)
+	case "reorder_dns_records":
+		s.reorderDNSRecords(w, data)
+	case "sync_dns_record":
+		s.syncDNSRecord(w, data)
+	case "sync_all_dns_records":
+		s.syncAllDNSRecords(w)
+	case "run_monitor_now":
+		s.runMonitorNow(w)
+	case "reboot_instance":
+		s.rebootInstance(w, data)
+	case "modify_bandwidth":
+		s.modifyBandwidth(w, data)
+	case "get_vnc_url":
+		s.getVncURL(w, data)
+	case "recover_soft_breaker":
+		s.recoverSoftBreaker(w, data)
+	case "get_spot_templates":
+		s.getSpotTemplates(w)
+	case "save_spot_template":
+		s.saveSpotTemplate(w, data)
+	case "delete_spot_template":
+		s.deleteSpotTemplate(w, data)
+	case "trigger_spot_rebuild":
+		s.triggerSpotRebuild(w, data)
+	case "get_rotation_groups":
+		s.getRotationGroups(w)
+	case "save_rotation_group":
+		s.saveRotationGroup(w, data)
+	case "delete_rotation_group":
+		s.deleteRotationGroup(w, data)
+	case "switch_rotation_group":
+		s.switchRotationGroup(w, data)
+	case "get_api_keys":
+		s.getAPIKeys(w)
+	case "create_api_key":
+		s.createAPIKey(w, data)
+	case "revoke_api_key":
+		s.revokeAPIKey(w, data)
+	case "get_sessions":
+		s.getSessions(w, r)
+	case "revoke_session":
+		s.revokeSession(w, r, data)
+	case "revoke_other_sessions":
+		s.revokeOtherSessions(w, r)
 	case "check_update":
 		s.checkForUpdate(w, r)
 	case "get_update_status":
 		s.updateStatus(w)
+	case "start_update":
+		s.startUpdate(w, r, data)
 	case "save_config":
 		scope := stringValue(data["save_scope"])
 		delete(data, "save_scope")
@@ -344,8 +563,6 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		} else {
 			s.json(w, 200, map[string]any{"success": true})
 		}
-	case "start_update":
-		s.startUpdate(w, r, data)
 	case "get_logs":
 		s.getLogs(w, r)
 	case "clear_logs":
@@ -406,11 +623,20 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.fetchInstances(w, data)
 	case "test_account":
 		s.testAccount(w, r, data)
-	case "send_test_email", "send_test_telegram", "send_test_webhook":
+	case "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark":
 		s.testNotification(w, action, data)
 	default:
 		s.error(w, 404, "未知操作")
 	}
+}
+
+func attachMonthlyCost(billing, cached map[string]any, site string) {
+	// An old default CNY in an international bill is ambiguous until refreshed.
+	if site == "international" && cached["currency"] == "CNY" && cached["cost_currency"] == nil {
+		return
+	}
+	billing["monthly_cost"] = cached["monthly_cost"]
+	billing["cost_currency"] = cached["currency"]
 }
 
 func (s *Server) config(w http.ResponseWriter) {
@@ -465,7 +691,26 @@ func (s *Server) config(w http.ResponseWriter) {
 			m.used = m.fallbackUsed
 		}
 	}
-	result := map[string]any{"admin_password": "********", "admin_password_set": s.Store.IsInitialized(), "password_login_enabled": settingBool(settings["password_login_enabled"], true), "passkey_count": s.Store.PasskeyCount(), "traffic_threshold": numberString(settings["traffic_threshold"], 95), "shutdown_mode": fallback(settings["shutdown_mode"], "KeepCharging"), "threshold_action": fallback(settings["threshold_action"], "stop_and_notify"), "keep_alive": settings["keep_alive"] == "1", "monthly_auto_start": settings["monthly_auto_start"] == "1", "api_interval": numberString(settings["api_interval"], 600), "enable_billing": settings["enable_billing"] == "1", "AppBrand": map[string]any{"name": fallback(settings["app_name"], "ECS 控制台"), "logo_url": settings["app_logo_url"]}, "Notification": notificationSettings(settings), "Ddns": map[string]any{"enabled": settings["ddns_enabled"] == "1", "provider": fallback(settings["ddns_provider"], "cloudflare"), "domain": settings["ddns_domain"], "cloudflare": map[string]any{"zone_id": settings["ddns_cf_zone_id"], "token": masked(settings["ddns_cf_token"]), "proxied": settings["ddns_cf_proxied"] == "1"}}, "Accounts": []any{}}
+	result := map[string]any{
+		"dry_run": settings["dry_run"] == "1", "admin_password": "********", "admin_password_set": s.Store.IsInitialized(),
+		"password_login_enabled": settingBool(settings["password_login_enabled"], true),
+		"passkey_count":          s.Store.PasskeyCount(),
+		"traffic_warnings":       settings["traffic_warnings"], "traffic_threshold": numberString(settings["traffic_threshold"], 95),
+		"shutdown_mode":      fallback(settings["shutdown_mode"], "KeepCharging"),
+		"force_stop":         settings["force_stop"] == "1",
+		"threshold_action":   fallback(settings["threshold_action"], "stop_and_notify"),
+		"keep_alive":         settings["keep_alive"] == "1",
+		"monthly_auto_start": settings["monthly_auto_start"] == "1",
+		"api_interval":       numberString(settings["api_interval"], 600),
+		"reconcile_offset":   numberString(settings["reconcile_offset"], 0),
+		"public_url":         settings["public_url"],
+		"enable_billing":     settings["enable_billing"] == "1",
+		"AppBrand":           map[string]any{"name": fallback(settings["app_name"], "ECS 控制台"), "logo_url": settings["app_logo_url"]},
+		"Notification":       notificationSettings(settings),
+		"Ddns":               map[string]any{"enabled": settings["ddns_enabled"] == "1", "provider": fallback(settings["ddns_provider"], "cloudflare"), "domain": settings["ddns_domain"], "cloudflare": map[string]any{"zone_id": settings["ddns_cf_zone_id"], "token": masked(settings["ddns_cf_token"]), "proxied": settings["ddns_cf_proxied"] == "1"}},
+		"Accounts":           []any{},
+	}
+	s.integrationConfig(result, settings)
 	items := result["Accounts"].([]any)
 	for _, g := range groups {
 		m := metrics[g.GroupKey]
@@ -476,11 +721,12 @@ func (s *Server) config(w http.ResponseWriter) {
 		trafficMessage := ""
 		scope := "instance"
 		var billing map[string]any
+		cycle := app.BillingNow(time.Now()).Format("2006-01")
+		bssScope := g.AccessKeyID + "|" + g.SiteType
 		if m != nil {
 			used, count, updated, trafficStatus, trafficMessage = m.used, m.count, m.updated, m.status, m.message
 			scope = trafficScope(trafficStatus)
 			if m.accountID > 0 {
-				cycle := time.Now().Format("2006-01")
 				if cdtUsed, ok := s.getCachedCDTTraffic(g, m.accountID, cycle); ok {
 					// The account list intentionally shows CDT's account/region
 					// aggregate, while instance cards show CMS per-instance data.
@@ -490,15 +736,29 @@ func (s *Server) config(w http.ResponseWriter) {
 					scope = "account"
 				}
 				billing = map[string]any{}
-				if cached, ok := s.Store.GetBillingCache(m.accountID, "balance", "", 6*time.Hour); ok {
+				if cached, ok := s.Store.GetSharedBillingCache(bssScope, "balance", "", 6*time.Hour); ok {
+					billing["balance"] = cached["balance"]
+					billing["currency"] = cached["currency"]
+					if cached["error"] != nil {
+						billing["error"] = cached["error"]
+					}
+				} else if cached, ok := s.Store.GetBillingCache(m.accountID, "balance", "", 6*time.Hour); ok {
 					billing["balance"] = cached["balance"]
 					billing["currency"] = cached["currency"]
 					if cached["error"] != nil {
 						billing["error"] = cached["error"]
 					}
 				}
-				if cached, ok := s.Store.GetBillingCache(m.accountID, "bill_overview", cycle, 6*time.Hour); ok {
-					billing["monthly_cost"] = cached["monthly_cost"]
+				if cached, ok := s.Store.GetSharedBillingCache(bssScope, "bill_overview", cycle, 6*time.Hour); ok {
+					attachMonthlyCost(billing, cached, g.SiteType)
+					if billing["currency"] == nil || billing["currency"] == "" {
+						billing["currency"] = cached["currency"]
+					}
+					if cached["error"] != nil {
+						billing["error"] = cached["error"]
+					}
+				} else if cached, ok := s.Store.GetBillingCache(m.accountID, "bill_overview", cycle, 6*time.Hour); ok {
+					attachMonthlyCost(billing, cached, g.SiteType)
 					if billing["currency"] == nil || billing["currency"] == "" {
 						billing["currency"] = cached["currency"]
 					}
@@ -511,6 +771,19 @@ func (s *Server) config(w http.ResponseWriter) {
 				}
 				if len(billing) == 0 {
 					billing = nil
+				}
+			}
+		} else {
+			if cached, ok := s.Store.GetSharedBillingCache(bssScope, "balance", "", 6*time.Hour); ok {
+				billing = map[string]any{"balance": cached["balance"], "currency": cached["currency"]}
+			}
+			if cached, ok := s.Store.GetSharedBillingCache(bssScope, "bill_overview", cycle, 6*time.Hour); ok {
+				if billing == nil {
+					billing = map[string]any{}
+				}
+				attachMonthlyCost(billing, cached, g.SiteType)
+				if billing["currency"] == nil || billing["currency"] == "" {
+					billing["currency"] = cached["currency"]
 				}
 			}
 		}
@@ -528,7 +801,45 @@ func (s *Server) config(w http.ResponseWriter) {
 		if g.MaxTraffic > 0 {
 			usagePercent = used / g.MaxTraffic * 100
 		}
-		items = append(items, map[string]any{"AccessKeyId": g.AccessKeyID, "AccessKeySecret": "********", "AccessKeySecretSet": g.AccessKeySecret != "", "regionId": g.RegionID, "maxTraffic": g.MaxTraffic, "remark": g.Remark, "siteType": g.SiteType, "groupKey": g.GroupKey, "scheduleEnabled": g.ScheduleEnabled, "scheduleStartEnabled": g.ScheduleStartEnabled, "scheduleStopEnabled": g.ScheduleStopEnabled, "startTime": g.StartTime, "stopTime": g.StopTime, "scheduleBlockedByTraffic": g.ScheduleBlockedByTraffic, "usageUsed": used, "usageRemaining": maxFloat(g.MaxTraffic-used, 0), "usagePercent": usagePercent, "instanceCount": count, "usageLastUpdated": time.Unix(updated, 0).Format("2006-01-02 15:04:05"), "trafficStatus": trafficStatus, "trafficMessage": trafficMessage, "trafficScope": scope, "billing": billing})
+		usageLastUpdated := ""
+		if updated > 0 {
+			usageLastUpdated = time.Unix(updated, 0).Format("2006-01-02 15:04:05")
+		}
+		items = append(items, map[string]any{
+			"rate": s.fx(), "ownerKey": g.Owner, "AccessKeyId": g.AccessKeyID, "AccessKeySecret": "********", "AccessKeySecretSet": g.AccessKeySecret != "",
+			"regionId": g.RegionID, "maxTraffic": g.MaxTraffic, "remark": g.Remark, "siteType": g.SiteType, "groupKey": g.GroupKey,
+			"windows": g.Windows, "poolAlias": g.PoolAlias, "scheduleEnabled": g.ScheduleEnabled, "scheduleMode": fallback(g.ScheduleMode, "daily"),
+			"scheduleStartEnabled": g.ScheduleStartEnabled, "scheduleStopEnabled": g.ScheduleStopEnabled,
+			"startTime": g.StartTime, "stopTime": g.StopTime, "scheduleWeekdays": g.ScheduleWeekdays,
+			"startCron": g.StartCron, "stopCron": g.StopCron, "scheduleBlockedByTraffic": g.ScheduleBlockedByTraffic,
+			"balanceAlertThreshold": g.BalanceAlertThreshold, "monthlyBudgetLimit": g.MonthlyBudgetLimit,
+			"budgetAction": fallback(g.BudgetAction, "notify_only"), "budgetExtrapolate": g.BudgetExtrapolate,
+			"usageUsed": used, "usageRemaining": maxFloat(g.MaxTraffic-used, 0), "usagePercent": usagePercent,
+			"instanceCount": count, "usageLastUpdated": usageLastUpdated,
+			"trafficStatus": trafficStatus, "trafficMessage": trafficMessage, "trafficScope": scope, "billing": billing,
+		})
+	}
+	probes, _ := s.Store.ListProbes()
+	index := map[int64]app.TrafficProbe{}
+	for _, pr := range probes {
+		index[pr.AccountID] = pr
+	}
+	for _, p := range s.pools(groups, accounts, index, time.Now()) {
+		for _, key := range p.Members {
+			for _, raw := range items {
+				item := raw.(map[string]any)
+				if item["groupKey"] == key {
+					item["shared"] = len(p.Members) > 1
+					item["available"] = p.Available
+					if p.Available {
+						item["usageUsed"] = p.Used
+						item["poolLimit"] = p.Max
+						item["usagePercent"] = mapPercent(p.Used, p.Max)
+						item["usageRemaining"] = p.Remaining
+					}
+				}
+			}
+		}
 	}
 	result["Accounts"] = items
 	s.json(w, 200, result)
@@ -536,6 +847,12 @@ func (s *Server) config(w http.ResponseWriter) {
 
 func (s *Server) getCachedCDTTraffic(group app.AccountGroup, accountID int64, cycle string) (float64, bool) {
 	const cacheAge = 5 * time.Minute
+	scope := group.PoolID()
+	if scope != "" {
+		if cached, ok := s.Store.GetSharedBillingCache(scope, "cdt_traffic", cycle, cacheAge); ok {
+			return numberFloat(cached["traffic"]), true
+		}
+	}
 	if cached, ok := s.Store.GetBillingCache(accountID, "cdt_traffic", cycle, cacheAge); ok {
 		return numberFloat(cached["traffic"]), true
 	}
@@ -549,6 +866,9 @@ func (s *Server) getCachedCDTTraffic(group app.AccountGroup, accountID int64, cy
 	traffic, err := client.GetTraffic(rctx(), group.RegionID)
 	if err != nil {
 		return 0, false
+	}
+	if scope != "" {
+		_ = s.Store.SetSharedBillingCache(scope, "cdt_traffic", cycle, map[string]any{"traffic": traffic})
 	}
 	_ = s.Store.SetBillingCache(accountID, "cdt_traffic", cycle, map[string]any{"traffic": traffic})
 	return traffic, true
@@ -670,6 +990,13 @@ func (s *Server) billDetails(w http.ResponseWriter, r *http.Request, data map[st
 			})
 			lastUpdated = laterTimestamp(lastUpdated, updatedAt)
 		}
+		if len(details) > 0 && s.Store.GetSetting("cost_history", "0") != "1" && s.Store.GetSetting("cost_alerts", "0") != "1" {
+			owner := s.Store.Owner(group.AccessKeyID)
+			if owner == "" {
+				owner = store.Fingerprint("key:" + group.AccessKeyID)
+			}
+			_ = s.helperWorker().SaveCostDay(r.Context(), billDate, owner, details)
+		}
 		for _, detail := range details {
 			if detail.Date == "" || (detail.Date >= from && detail.Date <= to) {
 				items = append(items, detail)
@@ -718,8 +1045,8 @@ func (s *Server) billDetails(w http.ResponseWriter, r *http.Request, data map[st
 }
 
 func billingDates(from, to string) []string {
-	start, startErr := time.ParseInLocation("2006-01-02", from, time.Local)
-	end, endErr := time.ParseInLocation("2006-01-02", to, time.Local)
+	start, startErr := time.ParseInLocation("2006-01-02", from, app.BeijingLocation)
+	end, endErr := time.ParseInLocation("2006-01-02", to, app.BeijingLocation)
 	if startErr != nil || endErr != nil || start.After(end) {
 		return nil
 	}
@@ -773,20 +1100,125 @@ func laterTimestamp(current, candidate string) string {
 
 func (s *Server) status(w http.ResponseWriter) {
 	accounts, _ := s.Store.LoadAccounts(false)
-	data := make([]map[string]any, 0)
+	probes, _ := s.Store.ListProbes()
+	probeByAcc := make(map[int64]app.TrafficProbe, len(probes))
+	for _, p := range probes {
+		probeByAcc[p.AccountID] = p
+	}
+	rotGroups, _ := s.Store.ListRotationGroups()
+	keepalives, _ := s.Store.ListKeepalives()
+	owners := app.ComputeInstanceOwners(accounts, rotGroups, keepalives, s.Store.GetSetting("keep_alive", "0") == "1")
+	eipTasks, _ := s.Store.ListActiveOrKeptEIPReplacements()
+	dnsRecords, _ := s.Store.ListDNSRecords()
+
+	domainsByAcc := map[int64][]string{}
+	addAccDomain := func(accID int64, domain string) {
+		domain = strings.TrimSpace(domain)
+		if accID <= 0 || domain == "" {
+			return
+		}
+		for _, cur := range domainsByAcc[accID] {
+			if strings.EqualFold(cur, domain) {
+				return
+			}
+		}
+		domainsByAcc[accID] = append(domainsByAcc[accID], domain)
+	}
+	for _, rec := range dnsRecords {
+		if rec.TargetKind == "account" && rec.TargetID > 0 {
+			addAccDomain(rec.TargetID, rec.Record)
+		}
+	}
+	for _, g := range rotGroups {
+		if g.Enabled && g.ActiveAccountID > 0 {
+			for _, dom := range g.BoundDomains {
+				addAccDomain(g.ActiveAccountID, dom)
+			}
+		}
+	}
+
+	threshold := float64(numberString(s.Store.GetSetting("traffic_threshold", ""), 95))
+	now := time.Now()
+	curMonth := app.BillingNow(now).Format("2006-01")
+	data := make([]map[string]any, 0, len(accounts))
 	for _, a := range accounts {
 		if a.InstanceID == "" {
 			continue
 		}
+		effectiveUsed := a.TrafficUsed
+		var probeInfo any
+		if p, ok := probeByAcc[a.ID]; ok && p.Enabled {
+			poolLimit := s.Store.PoolLimit(a)
+			apiAvail := a.TrafficAPIStatus == "ok" && (a.TrafficBillingMonth == curMonth || a.TrafficBillingMonth == "")
+			sameMonthStamp := p.LastReportAt > 0 && app.BillingNow(time.Unix(p.LastReportAt, 0)).Format("2006-01") == curMonth
+			guardOK := worker.ProbeGuardValid(p.EffectiveGB, a.TrafficUsed, poolLimit, apiAvail)
+			probeInfo = map[string]any{
+				"online":         p.Online && sameMonthStamp,
+				"netMode":        p.NetMode,
+				"effectiveGb":    p.EffectiveGB,
+				"lastRateBps":    p.LastRateBps,
+				"iface":          p.InterfaceName,
+				"source":         p.Source,
+				"lastReportAt":   p.LastReportAt,
+				"outlierIgnored": !guardOK,
+			}
+			if p.Online && sameMonthStamp && p.BillingMonth == curMonth && guardOK && p.EffectiveGB > effectiveUsed {
+				effectiveUsed = p.EffectiveGB
+			}
+		}
 		percent := 0.0
 		if a.MaxTraffic > 0 {
-			percent = a.TrafficUsed / a.MaxTraffic * 100
+			percent = effectiveUsed / a.MaxTraffic * 100
+		}
+		attempt, _ := s.Store.TrafficStop(a, now)
+		if attempt.FirstAt > 0 && now.Unix()-attempt.FirstAt >= 90 {
+			attempt.Phase = "overdue"
 		}
 		label := a.Remark
 		if label == "" {
 			label = a.AccessKeyID
 		}
-		data = append(data, map[string]any{"id": a.ID, "accountId": a.ID, "instanceId": a.InstanceID, "instanceName": a.InstanceName, "instanceType": a.InstanceType, "cpu": a.CPU, "memory": a.Memory, "osName": a.OSName, "region": a.RegionID, "regionId": a.RegionID, "regionName": a.RegionID, "status": a.InstanceStatus, "instanceStatus": a.InstanceStatus, "publicIp": a.PublicIP, "privateIp": a.PrivateIP, "trafficUsed": a.TrafficUsed, "flow_used": a.TrafficUsed, "flow_total": a.MaxTraffic, "percentageOfUse": percent, "rate95": percent >= float64(numberString(s.Store.GetSetting("traffic_threshold", ""), 95)), "maxTraffic": a.MaxTraffic, "remark": a.Remark, "accountLabel": label + " / " + a.RegionID, "groupKey": a.GroupKey, "healthStatus": a.HealthStatus, "trafficStatus": a.TrafficAPIStatus, "trafficMessage": a.TrafficAPIMessage, "trafficScope": trafficScope(a.TrafficAPIStatus), "internetMaxBandwidthOut": a.InternetBandwidth, "publicIpMode": a.PublicIPMode, "eipAllocationId": a.EIPAllocationID, "eipAddress": a.EIPAddress, "eipManaged": a.EIPManaged, "cloudPresence": a.CloudPresence, "missingSince": a.MissingSince, "operationLocked": a.IsDeleted == 1 || a.CloudPresence == "missing"})
+		owner := owners[a.ID]
+		var kaInfo any
+		if ka, ok := keepalives[a.ID]; ok {
+			if owner.Kind != "keepalive" && owner.Kind != "free" && owner.GroupEnabled {
+				ka.YieldedTo = owner.Label + " · " + owner.GroupName
+			}
+			kaInfo = ka
+		}
+		var eipInfo any
+		if t, ok := eipTasks[a.ID]; ok {
+			eipInfo = t
+		}
+		domains := domainsByAcc[a.ID]
+		if domains == nil {
+			domains = []string{}
+		}
+		data = append(data, map[string]any{
+			"trafficStop": attempt.Phase,
+			"id":          a.ID, "accountId": a.ID, "instanceId": a.InstanceID, "instanceName": a.InstanceName,
+			"instanceType": a.InstanceType, "instanceChargeType": a.InstanceChargeType,
+			"spotStrategy": a.SpotStrategy, "spotPriceLimit": a.SpotPriceLimit,
+			"cpu": a.CPU, "memory": a.Memory, "osName": a.OSName,
+			"region": a.RegionID, "regionId": a.RegionID, "regionName": a.RegionID, "zoneId": a.ZoneID,
+			"status": a.InstanceStatus, "instanceStatus": a.InstanceStatus,
+			"stoppedMode": a.StoppedMode, "preferredStopMode": a.PreferredStopMode, "sortOrder": a.SortOrder,
+			"keepChargingWarning": a.InstanceStatus == "Stopped" && a.StoppedMode == "KeepCharging",
+			"owner":               owner, "keepalive": kaInfo, "eipTask": eipInfo, "boundDomains": domains,
+			"publicIp": a.PublicIP, "privateIp": a.PrivateIP,
+			"vpcId": a.VPCID, "vswitchId": a.VSwitchID, "securityGroupId": a.SecurityGroupID,
+			"trafficUsed": a.TrafficUsed, "effectiveTrafficUsed": effectiveUsed,
+			"flow_used": a.TrafficUsed, "flow_total": a.MaxTraffic,
+			"percentageOfUse": percent, "rate95": percent >= threshold, "maxTraffic": a.MaxTraffic,
+			"remark": a.Remark, "accountLabel": label + " / " + a.RegionID, "groupKey": a.GroupKey,
+			"protectionSuspended": a.ProtectionSuspended, "protectionReason": a.ProtectionSuspendReason, "healthStatus": a.HealthStatus, "trafficStatus": a.TrafficAPIStatus, "trafficMessage": a.TrafficAPIMessage,
+			"trafficScope": trafficScope(a.TrafficAPIStatus), "internetMaxBandwidthOut": a.InternetBandwidth,
+			"publicIpMode": a.PublicIPMode, "eipAllocationId": a.EIPAllocationID, "eipAddress": a.EIPAddress, "eipManaged": a.EIPManaged,
+			"softBreakerState": a.SoftBreakerState, "scheduleBlockedByTraffic": a.ScheduleBlockedByTraffic,
+			"simAction": s.Store.GetSetting(fmt.Sprint("preview_", a.ID), ""), "updatedAt": a.UpdatedAt, "probe": probeInfo, "sample": s.Store.Observation(a.ID), "pausedUntil": s.Store.PauseUntil(a.ID), "manualStop": a.AutoStartBlocked,
+			"cloudPresence": a.CloudPresence, "missingSince": a.MissingSince,
+			"operationLocked": a.IsDeleted == 1 || a.CloudPresence == "missing" || a.InstanceStatus == "Releasing" || s.Store.AccountHasCriticalEIPSwitch(a.ID),
+		})
 	}
 	s.json(w, 200, map[string]any{"data": data, "system_last_run": s.Store.LastRun(), "sync_interval": numberString(s.Store.GetSetting("api_interval", ""), 600), "sensitive_visible": true})
 }
@@ -824,9 +1256,34 @@ func (s *Server) saveConfig(data map[string]any) error {
 	if threshold < 1 || threshold > 100 {
 		return fmt.Errorf("流量阈值必须在 1 到 100 之间")
 	}
+	switch stringValue(data["threshold_action"]) {
+	case "", "stop_and_notify", "notify_only", "unbind_eip_and_notify", "block_sg_and_notify":
+	default:
+		return fmt.Errorf("流量保护策略无效")
+	}
+	switch stringValue(data["shutdown_mode"]) {
+	case "", "StopCharging", "KeepCharging":
+	default:
+		return fmt.Errorf("停机模式无效")
+	}
 	interval := number(data["api_interval"], 600)
 	if interval < 30 || interval > 86400 {
 		return fmt.Errorf("API 间隔必须在 30 到 86400 秒之间")
+	}
+	if _, hasOffset := data["reconcile_offset"]; hasOffset {
+		off := number(data["reconcile_offset"], -1)
+		if off < 0 || off > 59 {
+			return fmt.Errorf("巡检起始偏移秒必须在 0 到 59 之间")
+		}
+	}
+	if rawPub, hasPub := data["public_url"]; hasPub {
+		pub := strings.TrimSpace(stringValue(rawPub))
+		if pub != "" {
+			parsed, pErr := url.Parse(pub)
+			if pErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || strings.ContainsAny(pub, " \t\r\n'\"`") {
+				return fmt.Errorf("对外访问地址格式无效（示例：https://ecs.example.com）")
+			}
+		}
 	}
 	passwordLoginEnabled := settingBool(s.Store.GetSetting("password_login_enabled", ""), true)
 	if _, exists := data["password_login_enabled"]; exists {
@@ -835,19 +1292,50 @@ func (s *Server) saveConfig(data map[string]any) error {
 	if !passwordLoginEnabled && s.Store.PasskeyCount() == 0 {
 		return fmt.Errorf("关闭密码登录前请先设置至少一个 Passkey")
 	}
+	if brand, ok := data["AppBrand"].(map[string]any); ok && !validBrandLogoURL(stringValue(brand["logo_url"])) {
+		return fmt.Errorf("Logo 地址无效")
+	}
+	warnings := s.Store.GetSetting("traffic_warnings", "")
+	if v, ok := data["traffic_warnings"]; ok {
+		warnings = stringValue(v)
+	}
+	if _, err := worker.WarningLevels(warnings, float64(threshold)); err != nil {
+		return err
+	}
+	if err := s.validateIntegrations(data); err != nil {
+		return err
+	}
 	if password := stringValue(data["admin_password"]); password != "" && password != "********" {
 		if err := s.Store.SetAdminPassword(password); err != nil {
 			return err
 		}
 	}
-	for key, value := range map[string]any{"traffic_threshold": threshold, "shutdown_mode": fallback(stringValue(data["shutdown_mode"]), "KeepCharging"), "threshold_action": fallback(stringValue(data["threshold_action"]), "stop_and_notify"), "keep_alive": bool01(data["keep_alive"]), "monthly_auto_start": bool01(data["monthly_auto_start"]), "api_interval": interval, "enable_billing": bool01(data["enable_billing"]), "password_login_enabled": bool01(passwordLoginEnabled)} {
-		if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
-			return err
-		}
+	updates := map[string]string{}
+	for key, value := range map[string]any{"traffic_warnings": warnings, "traffic_threshold": threshold, "shutdown_mode": fallback(stringValue(data["shutdown_mode"]), "KeepCharging"), "force_stop": bool01(data["force_stop"]), "threshold_action": fallback(stringValue(data["threshold_action"]), "stop_and_notify"), "keep_alive": bool01(data["keep_alive"]), "monthly_auto_start": bool01(data["monthly_auto_start"]), "api_interval": interval, "enable_billing": bool01(data["enable_billing"]), "password_login_enabled": bool01(passwordLoginEnabled)} {
+		updates[key] = fmt.Sprint(value)
+	}
+	if _, hasOffset := data["reconcile_offset"]; hasOffset {
+		updates["reconcile_offset"] = strconv.Itoa(number(data["reconcile_offset"], 0))
+	}
+	if rawPub, hasPub := data["public_url"]; hasPub {
+		updates["public_url"] = strings.TrimRight(strings.TrimSpace(stringValue(rawPub)), "/")
+	}
+	s.Store.ActionMu.Lock()
+	settingsErr := s.Store.SetSettings(updates)
+	s.Store.ActionMu.Unlock()
+	if settingsErr != nil {
+		return settingsErr
 	}
 	if brand, ok := data["AppBrand"].(map[string]any); ok {
+		logoURL := strings.TrimSpace(stringValue(brand["logo_url"]))
+		if !validBrandLogoURL(logoURL) {
+			return fmt.Errorf("Logo 地址只允许使用站内路径或 https:// 链接")
+		}
 		_ = s.Store.SetSetting("app_name", brandName)
-		_ = s.Store.SetSetting("app_logo_url", stringValue(brand["logo_url"]))
+		_ = s.Store.SetSetting("app_logo_url", logoURL)
+	}
+	if err := s.saveIntegrations(data); err != nil {
+		return err
 	}
 	if ddns, ok := data["Ddns"].(map[string]any); ok {
 		_ = s.Store.SetSetting("ddns_enabled", bool01(ddns["enabled"]))
@@ -884,10 +1372,33 @@ func (s *Server) saveConfig(data map[string]any) error {
 			}
 		}
 		if webhook, ok := notify["webhook"].(map[string]any); ok {
-			for key, value := range map[string]any{"notify_wh_enabled": bool01(webhook["enabled"]), "notify_wh_url": webhook["url"], "notify_wh_method": webhook["method"], "notify_wh_request_type": webhook["request_type"], "notify_wh_headers": webhook["headers"], "notify_wh_body": webhook["body"]} {
+			for key, value := range map[string]any{"notify_wh_enabled": bool01(webhook["enabled"]), "notify_wh_preset": fallback(stringValue(webhook["preset"]), "custom"), "notify_wh_url": webhook["url"], "notify_wh_method": webhook["method"], "notify_wh_request_type": webhook["request_type"], "notify_wh_body": webhook["body"]} {
 				if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
 					return err
 				}
+			}
+			if err := s.saveSecretField("notify_wh_headers", webhook, "headers"); err != nil {
+				return err
+			}
+		}
+		if bark, ok := notify["bark"].(map[string]any); ok {
+			barkURL := fallback(strings.TrimSpace(stringValue(bark["url"])), fallback(strings.TrimSpace(stringValue(bark["endpoint"])), "https://api.day.app"))
+			for key, value := range map[string]any{
+				"notify_bark_enabled":    bool01(bark["enabled"]),
+				"notify_bark_url":        barkURL,
+				"notify_bark_group":      fallback(stringValue(bark["group"]), "ECS控制台"),
+				"notify_bark_sound":      stringValue(bark["sound"]),
+				"notify_bark_basic_user": stringValue(bark["basic_user"]),
+			} {
+				if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
+					return err
+				}
+			}
+			if err := s.saveSecretField("notify_bark_device_key", bark, "device_key"); err != nil {
+				return err
+			}
+			if err := s.saveSecretField("notify_bark_basic_pass", bark, "basic_pass"); err != nil {
+				return err
 			}
 		}
 	}
@@ -913,7 +1424,17 @@ func (s *Server) saveAccounts(data map[string]any) ([]string, error) {
 		for _, v := range raw {
 			b, _ := json.Marshal(v)
 			var g app.AccountGroup
-			if json.Unmarshal(b, &g) == nil {
+			if json.Unmarshal(b, &g) != nil || strings.TrimSpace(g.AccessKeyID) == "" || strings.TrimSpace(g.RegionID) == "" {
+				return warnings, fmt.Errorf("账号或地域格式无效，请检查输入")
+			}
+			if g.ScheduleEnabled && g.ScheduleMode == "windows" {
+				if err := worker.ValidateWindows(g.Windows); err != nil {
+					return warnings, err
+				}
+				g.ScheduleStartEnabled = true
+				g.ScheduleStopEnabled = true
+			}
+			{
 				if g.AccessKeySecret == "********" {
 					if old, _ := s.Store.LoadGroups(); old != nil {
 						for _, o := range old {
@@ -925,41 +1446,67 @@ func (s *Server) saveAccounts(data map[string]any) ([]string, error) {
 				}
 				if g.AccessKeyID != "" && g.RegionID != "" {
 					if g.MaxTraffic <= 0 {
-						g.MaxTraffic = 200
+						g.MaxTraffic = app.DefaultLimit(g.RegionID)
+					}
+					if g.ScheduleEnabled && g.ScheduleMode == "cron" {
+						if g.ScheduleStartEnabled && strings.TrimSpace(g.StartCron) != "" {
+							if err := worker.ValidateCron(g.StartCron); err != nil {
+								return warnings, fmt.Errorf("开机 Cron 无效: %w", err)
+							}
+						}
+						if g.ScheduleStopEnabled && strings.TrimSpace(g.StopCron) != "" {
+							if err := worker.ValidateCron(g.StopCron); err != nil {
+								return warnings, fmt.Errorf("停机 Cron 无效: %w", err)
+							}
+						}
 					}
 					groups = append(groups, g)
 				}
 			}
 		}
-		if err := s.Store.SaveGroups(groups); err != nil {
-			return warnings, err
-		}
-		// SaveGroups fills in derived keys and persists encrypted secrets on a
-		// copy, so reload the canonical groups before applying or syncing them.
-		groups, err := s.Store.LoadGroups()
-		if err != nil {
-			return warnings, err
-		}
-		beforeAccounts, _ := s.Store.LoadAccounts(false)
-		removedAccounts, err := s.Store.RemoveAccountsOutsideGroups(groups)
-		if err != nil {
-			return warnings, err
-		}
-		for _, account := range removedAccounts {
-			if s.Store.GetSetting("ddns_enabled", "0") != "1" {
-				break
+		// Update the pool membership and quotas under the same lock used by
+		// automation. Release it before any inventory/network operation.
+		err := func() error {
+			s.Store.ActionMu.Lock()
+			defer s.Store.ActionMu.Unlock()
+			var err error
+			if err := s.Store.SaveGroups(groups); err != nil {
+				return err
 			}
-			_ = s.Store.EnqueueJob(randomToken(16), "delete_ddns", strconv.FormatInt(account.ID, 10), map[string]any{"account": ddnsPayloadAccount(account), "before": ddnsPayloadAccounts(beforeAccounts)})
-		}
-		if s.Store.GetSetting("ddns_enabled", "0") == "1" {
-			// The monitor will reconcile current records and remove stale names
-			// on its next pass after a configuration change.
-			_ = s.Store.SetSetting("last_ddns_reconcile", "0")
+			// SaveGroups fills in derived keys and persists encrypted secrets on a
+			// copy, so reload the canonical groups before applying or syncing them.
+			groups, err = s.Store.LoadGroups()
+			if err != nil {
+				return err
+			}
+			beforeAccounts, _ := s.Store.LoadAccounts(false)
+			removedAccounts, err := s.Store.RemoveAccountsOutsideGroups(groups)
+			if err != nil {
+				return err
+			}
+			for _, account := range removedAccounts {
+				if s.Store.GetSetting("ddns_enabled", "0") != "1" {
+					break
+				}
+				_ = s.Store.EnqueueJob(randomToken(16), "delete_ddns", strconv.FormatInt(account.ID, 10), map[string]any{"account": ddnsPayloadAccount(account), "before": ddnsPayloadAccounts(beforeAccounts)})
+			}
+			if s.Store.GetSetting("ddns_enabled", "0") == "1" {
+				// The monitor will reconcile current records and remove stale names
+				// on its next pass after a configuration change.
+				_ = s.Store.SetSetting("last_ddns_reconcile", "0")
+			}
+			for _, group := range groups {
+				if err := s.Store.ApplyGroupSettings(group); err != nil {
+					return err
+				}
+
+			}
+			return nil
+		}()
+		if err != nil {
+			return warnings, err
 		}
 		for _, group := range groups {
-			if err := s.Store.ApplyGroupSettings(group); err != nil {
-				return warnings, err
-			}
 			if s.Cloud != nil || s.CloudFactory != nil {
 				if _, syncErr := s.syncGroup(group.GroupKey); syncErr != nil {
 					s.Store.AddLog("warning", "账号组同步失败: "+syncErr.Error())
@@ -1065,8 +1612,9 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 	if diskSize <= 0 {
 		diskSize = 20
 	}
-	if bandwidth < 1 {
-		bandwidth = 1
+	if bandwidth < 1 || bandwidth > 1000 || publicMode == "ecs_public_ip" && bandwidth > 100 {
+		s.error(w, 400, "新建普通公网实例支持 1 至 100 Mbps。更高带宽请核对 EIP 配额。")
+		return
 	}
 	data["accountGroupKey"], data["regionId"], data["instanceType"], data["osKey"] = groupKey, regionID, instanceType, osKey
 	data["instanceName"], data["publicIpMode"], data["systemDiskCategory"], data["systemDiskSize"], data["internetMaxBandwidthOut"] = name, publicMode, diskCategory, diskSize, bandwidth
@@ -1076,7 +1624,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 		data["zoneId"] = "待由云 API 选择"
 	}
 	if stringValue(data["clientCidrIp"]) == "" {
-		ip := remoteIP(r)
+		ip := s.remoteIP(r)
 		if ip == "" || ip == "::1" {
 			ip = "127.0.0.1"
 		}
@@ -1090,8 +1638,29 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 		s.error(w, 400, "客户端来源 CIDR 无效")
 		return
 	}
+	spotStrategy := stringValue(data["spotStrategy"])
+	if spotStrategy != "SpotAsPriceGo" && spotStrategy != "SpotWithPriceLimit" {
+		spotStrategy = "NoSpot"
+	}
+	spotPriceLimit := numberFloat(data["spotPriceLimit"])
+	spotDuration := number(data["spotDuration"], 0)
+	if spotDuration < 0 || spotDuration > 1 {
+		s.error(w, 400, "抢占保护期仅支持 0 或 1 小时")
+		return
+	}
+	if spotStrategy == "SpotWithPriceLimit" && spotPriceLimit <= 0 {
+		s.error(w, 400, "请填写有效的最高出价")
+		return
+	}
+	data["spotStrategy"] = spotStrategy
+	data["spotPriceLimit"] = spotPriceLimit
+	data["spotDuration"] = spotDuration
+	data["saveSpotTemplate"] = truthy(data["saveSpotTemplate"])
 	osLabel, imageID := osInfo(osKey)
-	warnings := []any{"Go 版本已改为异步创建；请确认安全组来源和按量费用后继续"}
+	warnings := []any{"创建任务在后台异步执行，请确认安全组来源和按量费用后继续"}
+	if spotStrategy != "NoSpot" {
+		warnings = append(warnings, "已选择抢占式实例（Spot）：价格低廉但可能被阿里云按市场行情回收，建议勾选“回收自动重建”")
+	}
 	previewClient := s.Cloud
 	if s.CloudFactory != nil {
 		previewClient = s.CloudFactory(app.Account{AccessKeyID: group.AccessKeyID, AccessKeySecret: group.AccessKeySecret, RegionID: group.RegionID, SiteType: group.SiteType})
@@ -1108,7 +1677,13 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 			return
 		}
 		architecture := normalizeArchitecture(stringValue(typeInfo["CpuArchitecture"]))
-		zones, zoneErr := preflight.DescribeAvailableZones(r.Context(), regionID, instanceType, diskCategory)
+		var zones []map[string]any
+		var zoneErr error
+		if spotPreflight, ok := previewClient.(cloud.SpotPreflightClient); ok && spotStrategy != "NoSpot" {
+			zones, zoneErr = spotPreflight.DescribeAvailableZonesWithSpot(r.Context(), regionID, instanceType, diskCategory, spotStrategy)
+		} else {
+			zones, zoneErr = preflight.DescribeAvailableZones(r.Context(), regionID, instanceType, diskCategory)
+		}
 		if zoneErr != nil || len(zones) == 0 {
 			if zoneErr == nil {
 				zoneErr = fmt.Errorf("没有可用区库存")
@@ -1162,7 +1737,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 			s.error(w, 400, "镜像预检未返回 ImageId")
 			return
 		}
-		if options, diskErr := preflight.GetSystemDiskOptions(r.Context(), regionID, requestedZone, instanceType); diskErr != nil {
+		if options, diskErr := diskOptionsFor(r, preflight, regionID, requestedZone, instanceType, spotStrategy); diskErr != nil {
 			s.error(w, 400, "系统盘预检失败: "+diskErr.Error())
 			return
 		} else if len(options) > 0 {
@@ -1184,12 +1759,18 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 		imageID = stringValue(data["imageId"])
 	}
 	data["zoneId"], data["imageId"], data["systemDiskCategory"], data["systemDiskSize"] = stringValue(data["zoneId"]), imageID, diskCategory, diskSize
-	data["_previewCreatedAt"] = time.Now().Unix()
+	nowUnix := time.Now().Unix()
+	data["_previewCreatedAt"] = nowUnix
 	s.mu.Lock()
+	for k, existing := range s.previews {
+		if ts := int64(numberFloat(existing["_previewCreatedAt"])); ts <= 0 || nowUnix-ts > 15*60 {
+			delete(s.previews, k)
+		}
+	}
 	s.previews[id] = data
 	s.mu.Unlock()
 	minDisk, maxDisk := number(data["systemDiskMin"], 20), number(data["systemDiskMax"], 32768)
-	summary := map[string]any{"account": map[string]any{"label": group.Remark, "groupKey": group.GroupKey, "accessKeyId": maskAccessKey(group.AccessKeyID)}, "regionId": data["regionId"], "zoneId": data["zoneId"], "instanceType": instanceType, "instanceName": name, "osKey": osKey, "osLabel": osLabel, "imageId": imageID, "loginUser": loginUser(osKey), "loginPort": loginPort, "clientCidrIp": data["clientCidrIp"], "systemDisk": map[string]any{"category": diskCategory, "size": diskSize, "min": minDisk, "max": maxDisk, "unit": "GB"}, "network": map[string]any{"vpc": map[string]any{"name": "ecs-controller", "cidr": "192.168.0.0/16"}, "vswitch": map[string]any{"name": "ecs-controller", "cidr": "192.168.0.0/24"}, "securityGroup": map[string]any{"name": "ecs-controller", "cidr": stringValue(data["clientCidrIp"]), "rules": []string{fmt.Sprintf("TCP %d / %s", loginPort, stringValue(data["clientCidrIp"]))}}}, "internetMaxBandwidthOut": bandwidth, "publicIpMode": publicMode, "publicIpModeLabel": map[string]string{"eip": "EIP 弹性公网 IP", "ecs_public_ip": "ECS 普通公网 IP"}[publicMode], "accountGroupKey": groupKey}
+	summary := map[string]any{"account": map[string]any{"label": group.Remark, "groupKey": group.GroupKey, "accessKeyId": maskAccessKey(group.AccessKeyID)}, "regionId": data["regionId"], "zoneId": data["zoneId"], "instanceType": instanceType, "instanceName": name, "osKey": osKey, "osLabel": osLabel, "imageId": imageID, "loginUser": loginUser(osKey), "loginPort": loginPort, "clientCidrIp": data["clientCidrIp"], "spotStrategy": spotStrategy, "spotPriceLimit": spotPriceLimit, "spotDuration": spotDuration, "saveSpotTemplate": data["saveSpotTemplate"], "systemDisk": map[string]any{"category": diskCategory, "size": diskSize, "min": minDisk, "max": maxDisk, "unit": "GB"}, "network": map[string]any{"vpc": map[string]any{"name": "ecs-controller", "cidr": "192.168.0.0/16"}, "vswitch": map[string]any{"name": "ecs-controller", "cidr": "192.168.0.0/24"}, "securityGroup": map[string]any{"name": "ecs-controller", "cidr": stringValue(data["clientCidrIp"]), "rules": []string{fmt.Sprintf("TCP %d / %s", loginPort, stringValue(data["clientCidrIp"]))}}}, "internetMaxBandwidthOut": bandwidth, "publicIpMode": publicMode, "publicIpModeLabel": map[string]string{"eip": "EIP 弹性公网 IP", "ecs_public_ip": "ECS 普通公网 IP"}[publicMode], "accountGroupKey": groupKey}
 	if summary["publicIpModeLabel"] == "" {
 		summary["publicIpModeLabel"] = publicMode
 	}
@@ -1276,7 +1857,14 @@ func (s *Server) diskOptions(w http.ResponseWriter, r *http.Request, data map[st
 		s.error(w, 503, "当前云客户端不支持系统盘预检")
 		return
 	}
-	zones, err := preflight.DescribeAvailableZones(r.Context(), regionID, instanceType, stringValue(data["systemDiskCategory"]))
+	spotStrategy := stringValue(data["spotStrategy"])
+	var zones []map[string]any
+	var err error
+	if spotPreflight, ok := client.(cloud.SpotPreflightClient); ok && (spotStrategy == "SpotAsPriceGo" || spotStrategy == "SpotWithPriceLimit") {
+		zones, err = spotPreflight.DescribeAvailableZonesWithSpot(r.Context(), regionID, instanceType, stringValue(data["systemDiskCategory"]), spotStrategy)
+	} else {
+		zones, err = preflight.DescribeAvailableZones(r.Context(), regionID, instanceType, stringValue(data["systemDiskCategory"]))
+	}
 	if err != nil || len(zones) == 0 {
 		if err == nil {
 			err = fmt.Errorf("没有可用区库存")
@@ -1288,7 +1876,7 @@ func (s *Server) diskOptions(w http.ResponseWriter, r *http.Request, data map[st
 	if zoneID == "" {
 		zoneID = firstMapString(zones, "ZoneId", "zoneId")
 	}
-	options, err := preflight.GetSystemDiskOptions(r.Context(), regionID, zoneID, instanceType)
+	options, err := diskOptionsFor(r, preflight, regionID, zoneID, instanceType, spotStrategy)
 	if err != nil {
 		s.error(w, 400, "系统盘预检失败: "+err.Error())
 		return
@@ -1302,7 +1890,7 @@ func (s *Server) task(w http.ResponseWriter, r *http.Request) {
 		s.error(w, 404, "任务不存在")
 		return
 	}
-	if task.Status == "success" {
+	if task.Status == "success" && r.URL.Query().Get("peek") != "1" {
 		if consumed, consumeErr := s.Store.ConsumeTaskPassword(taskID); consumeErr == nil {
 			task = consumed
 		} else {
@@ -1333,6 +1921,8 @@ func taskResponse(task *app.EcsTask) map[string]any {
 }
 
 func (s *Server) control(w http.ResponseWriter, data map[string]any) {
+	s.Store.ActionMu.Lock()
+	defer s.Store.ActionMu.Unlock()
 	id := int64(number(data["accountId"], 0))
 	a, err := s.Store.Account(id, false)
 	if err != nil {
@@ -1358,8 +1948,24 @@ func (s *Server) control(w http.ResponseWriter, data map[string]any) {
 	}
 	if action == "start" {
 		err = client.StartInstance(rctx(), a.RegionID, a.InstanceID)
+		if err == nil {
+			_ = s.Store.SetSetting(fmt.Sprintf("dns_verify_pending_%d", id), "1")
+			_ = s.Store.SetSetting(fmt.Sprintf("quiet_window_%d", id), "")
+			go func(acc app.Account) {
+				_ = s.helperWorker().SyncBoundDNSForAccount(rctx(), acc, true, false)
+			}(*a)
+		}
 	} else {
-		err = client.StopInstance(rctx(), a.RegionID, a.InstanceID, stringOrMap(data, "shutdownMode", "KeepCharging"))
+		requestedMode := stringValue(data["shutdownMode"])
+		if requestedMode == "" {
+			requestedMode = a.PreferredStopMode
+		}
+		forceStop := truthy(data["forceStop"]) || s.Store.GetSetting("force_stop", "0") == "1"
+		_, fellBack, stopErr := cloud.StopWithPreferredMode(rctx(), client, a.RegionID, a.InstanceID, requestedMode, s.Store.GetSetting("shutdown_mode", "KeepCharging"), forceStop)
+		err = stopErr
+		if err == nil && fellBack {
+			s.Store.AddLog("warning", fmt.Sprintf("实例 %s 不支持节省停机 (StopCharging)，已自动回退为普通停机 (KeepCharging)", a.InstanceID))
+		}
 	}
 	if err != nil {
 		s.error(w, 400, err.Error())
@@ -1371,13 +1977,12 @@ func (s *Server) control(w http.ResponseWriter, data map[string]any) {
 		s.error(w, 500, "实例状态已提交，但自动开机状态保存失败: "+err.Error())
 		return
 	}
-	// A manual action starts a new operator-controlled state window. It must
-	// clear any previous scheduled-stop block so manual start can take effect.
 	if err := s.Store.SetScheduleStopActive(id, false); err != nil {
 		s.error(w, 500, "实例状态已提交，但定时停机状态保存失败: "+err.Error())
 		return
 	}
-	s.dispatchEvent(rctx(), notify.Event{Title: "实例控制指令已提交", Summary: fmt.Sprintf("%s 已提交%s指令", accountDisplay(*a), map[string]string{"start": "开机", "stop": "停机"}[action]), AccountID: accountDisplay(*a), Text: fmt.Sprintf("【ECS 控制台】实例控制指令已提交\n实例: %s\n实例 ID: %s\n区域: %s\n动作: %s\n时间: %s", accountDisplay(*a), a.InstanceID, a.RegionID, action, time.Now().Format("2006-01-02 15:04:05")), Fields: map[string]string{"instance_id": a.InstanceID, "action": action, "region": a.RegionID}})
+	s.Store.AddLog("info", a.InstanceID+" 已提交"+map[bool]string{true: "开机", false: "停机"}[action == "start"]+"指令（控制台 / API）")
+	go s.dispatchEvent(rctx(), notify.Event{Title: "实例控制指令已提交", Summary: fmt.Sprintf("%s 已提交%s指令", accountDisplay(*a), map[string]string{"start": "开机", "stop": "停机"}[action]), AccountID: accountDisplay(*a), Text: fmt.Sprintf("【ECS 控制台】实例控制指令已提交\n实例: %s\n实例 ID: %s\n区域: %s\n动作: %s\n时间: %s", accountDisplay(*a), a.InstanceID, a.RegionID, action, app.BillingNow(time.Now()).Format("2006-01-02 15:04:05")), Fields: map[string]string{"instance_id": a.InstanceID, "action": action, "region": a.RegionID}})
 	s.json(w, 200, map[string]any{"success": true})
 }
 func (s *Server) deleteInstance(w http.ResponseWriter, data map[string]any) {
@@ -1409,7 +2014,7 @@ func (s *Server) deleteInstance(w http.ResponseWriter, data map[string]any) {
 		s.error(w, 500, "释放任务入队失败")
 		return
 	}
-	s.dispatchEvent(rctx(), notify.Event{Title: "实例释放已提交", Summary: "实例已进入后台释放队列。", AccountID: accountDisplay(*a), Text: fmt.Sprintf("【ECS 控制台】实例释放已提交\n实例: %s\n实例 ID: %s\n区域: %s\n后台队列会继续处理 ECS、EIP 和 DDNS 清理。", accountDisplay(*a), a.InstanceID, a.RegionID), Fields: map[string]string{"instance_id": a.InstanceID, "region": a.RegionID, "action": "release"}})
+	go s.dispatchEvent(rctx(), notify.Event{Title: "实例释放已提交", Summary: "实例已进入后台释放队列。", AccountID: accountDisplay(*a), Text: fmt.Sprintf("【ECS 控制台】实例释放已提交\n实例: %s\n实例 ID: %s\n区域: %s\n后台队列会继续处理 ECS、EIP 和 DDNS 清理。", accountDisplay(*a), a.InstanceID, a.RegionID), Fields: map[string]string{"instance_id": a.InstanceID, "region": a.RegionID, "action": "release"}})
 	s.json(w, 202, map[string]any{"success": true, "queued": true, "jobId": jobID})
 }
 func (s *Server) replaceIP(w http.ResponseWriter, data map[string]any) {
@@ -1423,20 +2028,26 @@ func (s *Server) replaceIP(w http.ResponseWriter, data map[string]any) {
 		s.error(w, 409, "云端实例不存在，无法更换公网 IP")
 		return
 	}
-	client := s.Cloud
-	if s.CloudFactory != nil {
-		client = s.CloudFactory(*a)
+	if s.Store.AccountHasCriticalEIPSwitch(id) {
+		s.error(w, 409, "该实例正在执行更换 IP 任务，请等待完成后再操作")
+		return
 	}
+	client := s.clientForAccount(*a)
 	if client == nil {
 		s.cloudUnavailable(w)
 		return
 	}
-	if a.PublicIPMode != "eip" || !a.EIPManaged || a.EIPAllocationID == "" {
-		s.error(w, 400, "当前实例不是系统托管 EIP，无法更换公网 IP")
+	allowUnmanaged := truthy(data["allowUnmanaged"])
+	if a.PublicIPMode != "eip" || a.EIPAllocationID == "" {
+		s.error(w, 400, "当前实例未绑定弹性公网 IP（EIP），无法直接更换")
+		return
+	}
+	if !a.EIPManaged && !allowUnmanaged {
+		s.error(w, 400, "当前 EIP 非本控制台创建，请勾选确认更换存量 EIP 后重试")
 		return
 	}
 	oldAllocationID, oldIP := a.EIPAllocationID, a.PublicIP
-	alloc, ip, err := allocateEIP(rctx(), client, a.RegionID, a.InternetBandwidth)
+	alloc, ip, err := allocateEIP(rctx(), client, a.RegionID, maxInt(a.InternetBandwidth, 1))
 	if err != nil {
 		s.error(w, 400, err.Error())
 		return
@@ -1446,12 +2057,36 @@ func (s *Server) replaceIP(w http.ResponseWriter, data map[string]any) {
 		s.error(w, 400, "旧 EIP 解绑失败: "+err.Error())
 		return
 	}
+	if adv, ok := client.(cloud.AdvancedInstanceClient); ok {
+		if waitErr := adv.WaitEIPStatus(rctx(), a.RegionID, oldAllocationID, "Available", 25*time.Second); waitErr != nil {
+			releaseErr := client.ReleaseEIP(rctx(), a.RegionID, alloc)
+			msg := "旧 EIP 解绑状态未确认，请核对旧地址绑定状态"
+			if releaseErr != nil {
+				msg += "，新 EIP 清理失败，请检查 " + alloc
+			}
+			s.Store.AddLog("error", a.InstanceID+" "+msg)
+			s.error(w, 409, msg)
+			return
+		}
+	}
 	if err = client.AssociateEIP(rctx(), a.RegionID, alloc, a.InstanceID); err != nil {
-		// Restore the old association when possible, then release the unused replacement.
-		_ = client.AssociateEIP(rctx(), a.RegionID, oldAllocationID, a.InstanceID)
-		_ = client.ReleaseEIP(rctx(), a.RegionID, alloc)
-		s.error(w, 400, "新 EIP 绑定失败: "+err.Error())
+		msg := "新 EIP 绑定失败: " + err.Error()
+		if e := client.AssociateEIP(rctx(), a.RegionID, oldAllocationID, a.InstanceID); e != nil {
+			msg += "，旧地址恢复失败，请立即核对"
+		}
+		if e := client.ReleaseEIP(rctx(), a.RegionID, alloc); e != nil {
+			msg += "，新地址未释放 " + alloc
+		}
+		s.Store.AddLog("error", a.InstanceID+" "+msg)
+		s.error(w, 400, msg)
 		return
+	}
+	if adv, ok := client.(cloud.AdvancedInstanceClient); ok {
+		if waitErr := adv.WaitEIPStatus(rctx(), a.RegionID, alloc, "InUse", 20*time.Second); waitErr != nil {
+			s.Store.AddLog("warning", "新地址绑定尚未确认 "+a.InstanceID+" "+alloc+"，保留原 EIP "+oldAllocationID)
+			s.error(w, 409, "未确认新 EIP 绑定完成，已保留旧地址，请同步后核对")
+			return
+		}
 	}
 	if err = client.ReleaseEIP(rctx(), a.RegionID, oldAllocationID); err != nil && !cloud.IsNotFound(err) {
 		s.Store.AddLog("warning", "旧 EIP 释放失败: "+err.Error())
@@ -1460,8 +2095,15 @@ func (s *Server) replaceIP(w http.ResponseWriter, data map[string]any) {
 		s.error(w, 500, "新 EIP 已绑定，但本地状态保存失败: "+err.Error())
 		return
 	}
-	s.dispatchEvent(rctx(), notify.Event{Title: "公网 IP 已更换", Summary: fmt.Sprintf("%s 的公网 IP 已更换", accountDisplay(*a)), AccountID: accountDisplay(*a), Text: fmt.Sprintf("【ECS 控制台】公网 IP 已更换\n实例: %s\n旧 IP: %s\n新 IP: %s\n区域: %s", accountDisplay(*a), oldIP, ip, a.RegionID), Fields: map[string]string{"old_ip": oldIP, "new_ip": ip, "instance_id": a.InstanceID}})
-	s.json(w, 200, map[string]any{"success": true, "message": "公网 IP 已更换", "data": map[string]any{"publicIp": ip, "publicIpMode": "eip", "eipAllocationId": alloc, "eipAddress": ip, "internetMaxBandwidthOut": a.InternetBandwidth}})
+	a.PublicIP, a.EIPAllocationID, a.EIPAddress, a.EIPManaged = ip, alloc, ip, true
+	s.Store.AddLog("info", a.InstanceID+" 更换公网地址 "+oldIP+" → "+ip)
+	// Immediately sync DDNS so Cloudflare points to the new IP right away.
+	if s.Store.GetSetting("ddns_enabled", "0") == "1" {
+		_ = s.Store.SetSetting("last_ddns_reconcile", "0")
+		go s.helperWorker().SyncDDNSForAccount(rctx(), *a)
+	}
+	go s.dispatchEvent(rctx(), notify.Event{Title: "公网 IP 已更换", Summary: fmt.Sprintf("%s 的公网 IP 已更换", accountDisplay(*a)), AccountID: accountDisplay(*a), Text: fmt.Sprintf("【ECS 控制台】公网 IP 已更换\n实例: %s\n旧 IP: %s\n新 IP: %s\n区域: %s", accountDisplay(*a), oldIP, ip, a.RegionID), Fields: map[string]string{"old_ip": oldIP, "new_ip": ip, "instance_id": a.InstanceID}})
+	s.json(w, 200, map[string]any{"success": true, "message": "公网 IP 已更换，DDNS 将同步更新", "data": map[string]any{"publicIp": ip, "publicIpMode": "eip", "eipAllocationId": alloc, "eipAddress": ip, "internetMaxBandwidthOut": a.InternetBandwidth}})
 }
 
 func allocateEIP(ctx context.Context, client cloud.Client, region string, bandwidth int) (string, string, error) {
@@ -1522,83 +2164,52 @@ func (s *Server) refreshAccount(w http.ResponseWriter, data map[string]any) {
 		a.PublicIP = a.EIPAddress
 	}
 	now := time.Now()
+	bjNow := app.BillingNow(now)
 	a.LastSeenAt, a.MissingCount, a.MissingSince, a.CloudPresence = now.Unix(), 0, 0, "present"
-	month := now.Format("2006-01")
-	endMS := now.UnixMilli()
+	month := bjNow.Format("2006-01")
+	if a.TrafficBillingMonth != "" && a.TrafficBillingMonth != month {
+		a.TrafficUsed = 0
+	}
 	a.TrafficBillingMonth = month
-	sample, sampleErr := s.Store.InstanceTrafficUsage(a.ID, a.InstanceID, month)
-	if sampleErr != nil {
-		s.error(w, 500, "流量账本读取失败")
-		return
-	}
-	trafficUpdated := false
-	if monthlyClient, ok := client.(cloud.MonthlyTrafficClient); ok {
-		monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).UnixMilli()
-		if monthlyBytes, points, monthlyErr := monthlyClient.GetInstanceMonthlyTraffic(rctx(), a.RegionID, a.InstanceID, a.PublicIP, monthStart, endMS); monthlyErr == nil && points > 0 {
-			if _, err := s.Store.SetInstanceTraffic(a.ID, a.InstanceID, month, monthlyBytes, endMS); err != nil {
-				s.error(w, 500, "流量账本保存失败")
-				return
-			}
-			updated, _ := s.Store.InstanceTrafficUsage(a.ID, a.InstanceID, month)
-			a.TrafficUsed = updated.TrafficBytes / (1024 * 1024 * 1024)
-			a.TrafficAPIStatus = "ok"
-			a.TrafficAPIMessage = ""
-			a.ProtectionSuspended = false
-			a.ProtectionSuspendReason = ""
-			trafficUpdated = true
-		}
-	}
-	if !trafficUpdated {
-		startMS := sample.LastSampleMS
-		if startMS <= 0 || startMS >= endMS {
-			startMS = endMS - int64(10*time.Minute/time.Millisecond)
-		}
-		traffic, lastMS, points, _, metricErr := client.GetOutboundTrafficDelta(rctx(), a.RegionID, a.InstanceID, a.PublicIP, startMS, endMS)
-		if metricErr == nil {
-			if points > 0 {
-				if _, err := s.Store.AddInstanceTraffic(a.ID, a.InstanceID, month, traffic, lastMS); err != nil {
-					s.error(w, 500, "流量账本保存失败")
-					return
-				}
-			}
-			updated, _ := s.Store.InstanceTrafficUsage(a.ID, a.InstanceID, month)
-			a.TrafficUsed = updated.TrafficBytes / (1024 * 1024 * 1024)
-			a.TrafficAPIStatus = "ok"
-			a.TrafficAPIMessage = ""
-			a.ProtectionSuspended = false
-			a.ProtectionSuspendReason = ""
-			trafficUpdated = true
-		} else {
-			a.TrafficAPIStatus = "error"
-			a.TrafficAPIMessage = cmsTrafficErrorMessage(metricErr)
-			a.ProtectionSuspended = true
-			a.ProtectionSuspendReason = "traffic_api_error"
-		}
-	}
-	if trafficUpdated {
+	reading, metricErr := s.helperWorker().SampleTraffic(rctx(), client, *a, now)
+	if metricErr == nil {
+		a.TrafficUsed = reading.GB
+		a.TrafficAPIStatus, a.TrafficAPIMessage = "ok", ""
+		a.ProtectionSuspended, a.ProtectionSuspendReason = false, ""
 		_ = s.Store.AddTrafficHistory(a.ID, a.TrafficUsed, now)
+	} else {
+		a.TrafficAPIStatus = "error"
+		a.TrafficAPIMessage = cmsTrafficErrorMessage(metricErr)
+		a.ProtectionSuspended = true
+		a.ProtectionSuspendReason = "traffic_api_error"
 	}
 	var billingErr error
 	if s.Store.GetSetting("enable_billing", "0") == "1" {
+		scopeKey := a.AccessKeyID + "|" + a.SiteType
 		if billingClient, ok := client.(cloud.BillingClient); ok {
-			if _, cacheOK := s.Store.GetBillingCache(a.ID, "balance", "", 6*time.Hour); !cacheOK {
+			if cached, ok := s.Store.GetSharedBillingCache(scopeKey, "balance", "", 6*time.Hour); ok {
+				_ = s.Store.SetBillingCache(a.ID, "balance", "", cached)
+			} else if _, cacheOK := s.Store.GetBillingCache(a.ID, "balance", "", 6*time.Hour); !cacheOK {
 				if balance, currency, err := billingClient.GetAccountBalance(rctx(), a.SiteType); err == nil {
+					_ = s.Store.SetSharedBillingCache(scopeKey, "balance", "", map[string]any{"balance": balance, "currency": currency})
 					_ = s.Store.SetBillingCache(a.ID, "balance", "", map[string]any{"balance": balance, "currency": currency})
 				} else {
 					billingErr = err
 					_ = s.Store.SetBillingCache(a.ID, "balance", "", map[string]any{"error": err.Error()})
 				}
 			}
-			if _, cacheOK := s.Store.GetBillingCache(a.ID, "bill_overview", month, 6*time.Hour); !cacheOK {
+			if cached, ok := s.Store.GetSharedBillingCache(scopeKey, "bill_overview", month, 6*time.Hour); ok {
+				_ = s.Store.SetBillingCache(a.ID, "bill_overview", month, cached)
+			} else if _, cacheOK := s.Store.GetBillingCache(a.ID, "bill_overview", month, 6*time.Hour); !cacheOK {
 				if total, currency, err := billingClient.GetBillOverview(rctx(), a.SiteType, month); err == nil {
-					_ = s.Store.SetBillingCache(a.ID, "bill_overview", month, map[string]any{"monthly_cost": total, "currency": currency})
+					_ = s.Store.SetSharedBillingCache(scopeKey, "bill_overview", month, map[string]any{"monthly_cost": total, "currency": currency, "cost_currency": currency})
+					_ = s.Store.SetBillingCache(a.ID, "bill_overview", month, map[string]any{"monthly_cost": total, "currency": currency, "cost_currency": currency})
 				} else {
 					billingErr = err
 					_ = s.Store.SetBillingCache(a.ID, "bill_overview", month, map[string]any{"error": err.Error()})
 				}
 			}
-		}
-		if _, ok := s.Store.GetBillingCache(a.ID, "instance_bill", month, 6*time.Hour); !ok {
+		} else if _, ok := s.Store.GetBillingCache(a.ID, "instance_bill", month, 6*time.Hour); !ok {
 			balance, cost, currency, err := client.GetBilling(rctx(), a.SiteType, a.InstanceID, month)
 			if err != nil {
 				billingErr = err
@@ -1610,7 +2221,7 @@ func (s *Server) refreshAccount(w http.ResponseWriter, data map[string]any) {
 	}
 	a.UpdatedAt = now.Unix()
 	a.HealthStatus = "ok"
-	if err := s.Store.UpsertAccount(*a); err != nil {
+	if err := s.Store.SaveObservation(*a); err != nil {
 		s.error(w, 500, "账号状态保存失败")
 		return
 	}
@@ -1703,11 +2314,23 @@ func (s *Server) syncGroup(groupKey string) (int, error) {
 
 func (s *Server) fetchInstances(w http.ResponseWriter, data map[string]any) {
 	accessKey, secret, region := stringValue(data["accessKeyId"]), stringValue(data["accessKeySecret"]), stringValue(data["regionId"])
+	if secret == "********" {
+		var err error
+		secret, err = s.resolveMaskedAccountSecret(data, accessKey, region)
+		if err != nil {
+			s.error(w, 400, err.Error())
+			return
+		}
+	}
 	if accessKey == "" || secret == "" || region == "" {
 		s.error(w, 400, "AK、Secret 和区域不能为空")
 		return
 	}
-	instances, err := cloud.NewRPCService(accessKey, secret, region).DescribeInstances(rctx(), region)
+	var client cloud.Client = cloud.NewRPCService(accessKey, secret, region)
+	if s.CloudFactory != nil {
+		client = s.CloudFactory(app.Account{AccessKeyID: accessKey, AccessKeySecret: secret, RegionID: region})
+	}
+	instances, err := client.DescribeInstances(rctx(), region)
 	if err != nil {
 		s.error(w, 400, err.Error())
 		return
@@ -1778,11 +2401,28 @@ func (s *Server) testNotification(w http.ResponseWriter, action string, data map
 	switch action {
 	case "send_test_webhook":
 		cfg, _ := data["webhook"].(map[string]any)
-		headers := map[string]string{}
-		if raw := stringValue(cfg["headers"]); raw != "" {
-			_ = json.Unmarshal([]byte(raw), &headers)
+		settings := s.Store.Settings()
+		headersRaw := stringValue(cfg["headers"])
+		if headersRaw == "********" {
+			headersRaw, _ = s.Store.OpenSecret(settings["notify_wh_headers"])
 		}
-		err = notify.Webhook(ctx, stringValue(cfg["url"]), stringValue(cfg["method"]), stringValue(cfg["request_type"]), headers, map[string]any{"event": "test", "message": "ECS 控制台测试通知"})
+		evCfg := notify.EventConfig{
+			WebhookEnabled: true,
+			WebhookPreset:  fallback(stringValue(cfg["preset"]), settings["notify_wh_preset"]),
+			WebhookURL:     fallback(stringValue(cfg["url"]), settings["notify_wh_url"]),
+			WebhookMethod:  fallback(stringValue(cfg["method"]), settings["notify_wh_method"]),
+			WebhookType:    fallback(stringValue(cfg["request_type"]), settings["notify_wh_request_type"]),
+			WebhookHeaders: headersRaw,
+			WebhookBody:    fallback(stringValue(cfg["body"]), settings["notify_wh_body"]),
+		}
+		testEvent := notify.Event{
+			Title:     "测试通知",
+			Summary:   "ECS 控制台通知通道测试成功",
+			Text:      "【ECS 控制台】通知通道测试成功，模板变量解析正常。",
+			AccountID: "测试账号",
+			Fields:    map[string]string{"traffic": "12.34 GB", "max_traffic": "95%"},
+		}
+		err = notify.WebhookEvent(ctx, evCfg, testEvent)
 	case "send_test_telegram":
 		cfg, _ := data["telegram"].(map[string]any)
 		token := stringValue(cfg["token"])
@@ -1795,21 +2435,44 @@ func (s *Server) testNotification(w http.ResponseWriter, action string, data map
 		proxyIP := fallback(stringValue(cfg["proxy_ip"]), settings["notify_tg_proxy_ip"])
 		proxyPort := fallback(stringValue(cfg["proxy_port"]), settings["notify_tg_proxy_port"])
 		proxyUser := fallback(stringValue(cfg["proxy_user"]), settings["notify_tg_proxy_user"])
-		proxyPass, _ := s.Store.OpenSecret(settings["notify_tg_proxy_pass"])
+		proxyPass := stringValue(cfg["proxy_pass"])
+		if proxyPass == "" || proxyPass == "********" {
+			proxyPass, _ = s.Store.OpenSecret(settings["notify_tg_proxy_pass"])
+		}
 		client, clientErr := notify.NewTelegramClient(token, proxyType, proxyURL, proxyIP, proxyPort, proxyUser, proxyPass)
 		if clientErr != nil {
 			err = clientErr
 		} else {
-			err = client.SendMessage(ctx, stringValue(cfg["chat_id"]), "ECS 控制台测试消息", nil)
+			err = client.SendMessage(ctx, fallback(stringValue(cfg["chat_id"]), settings["notify_tg_chat_id"]), "ECS 控制台测试消息", nil)
 		}
 	case "send_test_email":
 		settings := s.Store.Settings()
-		password, _ := s.Store.OpenSecret(settings["notify_password"])
-		to := stringValue(data["email"])
-		if to == "" {
-			to = settings["notify_email"]
+		host := fallback(stringValue(data["host"]), settings["notify_host"])
+		port := number(data["port"], numberString(settings["notify_port"], 465))
+		user := fallback(stringValue(data["username"]), settings["notify_username"])
+		secure := fallback(stringValue(data["secure"]), settings["notify_secure"])
+		password := stringValue(data["password"])
+		if password == "" || password == "********" {
+			password, _ = s.Store.OpenSecret(settings["notify_password"])
 		}
-		err = notify.Email(ctx, settings["notify_host"], numberString(settings["notify_port"], 465), settings["notify_username"], password, settings["notify_username"], to, "ECS 控制台测试消息", "通知通道测试成功。", settings["notify_secure"])
+		to := fallback(stringValue(data["email"]), settings["notify_email"])
+		err = notify.Email(ctx, host, port, user, password, user, to, "ECS 控制台测试消息", "通知通道测试成功。", secure)
+	case "send_test_bark":
+		cfg, _ := data["bark"].(map[string]any)
+		settings := s.Store.Settings()
+		serverURL := fallback(stringValue(cfg["url"]), fallback(stringValue(cfg["endpoint"]), fallback(settings["notify_bark_url"], "https://api.day.app")))
+		devKey := stringValue(cfg["device_key"])
+		if devKey == "" || devKey == "********" {
+			devKey, _ = s.Store.OpenSecret(settings["notify_bark_device_key"])
+		}
+		group := fallback(stringValue(cfg["group"]), fallback(settings["notify_bark_group"], "ECS控制台"))
+		sound := fallback(stringValue(cfg["sound"]), settings["notify_bark_sound"])
+		basicUser := fallback(stringValue(cfg["basic_user"]), settings["notify_bark_basic_user"])
+		basicPass := stringValue(cfg["basic_pass"])
+		if basicPass == "" || basicPass == "********" {
+			basicPass, _ = s.Store.OpenSecret(settings["notify_bark_basic_pass"])
+		}
+		err = notify.Bark(ctx, serverURL, devKey, group, sound, basicUser, basicPass, "ECS 控制台测试通知", "Bark 独立推送通道连接正常。")
 	}
 	if err != nil {
 		s.json(w, 200, map[string]any{"success": false, "message": err.Error()})
@@ -1885,19 +2548,25 @@ func (s *Server) session(r *http.Request) (string, bool) {
 	}
 	return s.Store.Session(c.Value)
 }
-func (s *Server) createSession(w http.ResponseWriter) {
+func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	id, csrf := randomToken(32), randomToken(24)
-	_ = s.Store.CreateSession(id, csrf, 12*time.Hour)
+	ip, ua := "", ""
+	if r != nil {
+		ip = s.remoteIP(r)
+		ua = r.UserAgent()
+	}
+	_ = s.Store.CreateSessionWithMeta(id, csrf, ip, ua, 12*time.Hour)
 	http.SetCookie(w, &http.Cookie{Name: "ecs_session", Value: id, Path: "/", HttpOnly: true, Secure: s.CookieSecure, SameSite: http.SameSiteLaxMode, MaxAge: 43200})
 	w.Header().Set("X-CSRF-Token", csrf)
 }
 func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 	csrf, ok := s.session(r)
-	if !ok || csrf == "" || r.Header.Get("X-CSRF-Token") != csrf {
+	supplied := r.Header.Get("X-CSRF-Token")
+	if !ok || csrf == "" || subtle.ConstantTimeCompare([]byte(supplied), []byte(csrf)) != 1 {
 		s.error(w, 403, "CSRF token 无效")
 		return false
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && !sameOriginHost(origin, r.Host) {
+	if origin := r.Header.Get("Origin"); origin != "" && !sameOriginHost(origin, s.forwardedHost(r)) {
 		s.error(w, 403, "请求来源不受信任")
 		return false
 	}
@@ -1905,7 +2574,7 @@ func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 }
 func (s *Server) mutating(a string) bool {
 	switch a {
-	case "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "control_instance", "delete_instance", "replace_instance_ip", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "start_update", "passkey_register_start", "passkey_register_finish", "create_backup", "restore_backup":
+	case "start_update", "save_insights", "set_maintenance", "upload_backup", "discover_regions", "simulate_traffic", "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "control_instance", "reboot_instance", "modify_bandwidth", "recover_soft_breaker", "delete_instance", "replace_instance_ip", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "passkey_register_start", "passkey_register_finish", "create_backup", "restore_backup", "create_probe_token", "set_probe_mode", "delete_probe", "save_spot_template", "delete_spot_template", "trigger_spot_rebuild", "save_rotation_group", "delete_rotation_group", "switch_rotation_group", "balance_rotation_group", "create_api_key", "revoke_api_key", "revoke_session", "revoke_other_sessions", "start_eip_replace", "rollback_eip_replace", "release_old_eip", "save_keepalive", "delete_keepalive", "set_preferred_stop_mode", "reorder_instances", "save_dns_record", "bind_dns_record", "delete_dns_record", "reorder_dns_records", "sync_dns_record", "sync_all_dns_records", "run_monitor_now":
 		return true
 	}
 	return false
@@ -1924,20 +2593,7 @@ func (s *Server) cloudUnavailable(w http.ResponseWriter) {
 }
 
 func (s *Server) dispatchEvent(ctx context.Context, event notify.Event) {
-	cfg := notify.ConfigFromSettings(s.Store.Settings(), s.Store.OpenSecret)
-	notifyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- (notify.Dispatcher{Config: cfg}).Dispatch(notifyCtx, event) }()
-	var err error
-	select {
-	case err = <-done:
-	case <-notifyCtx.Done():
-		err = notifyCtx.Err()
-	}
-	if err != nil {
-		s.Store.AddLog("warning", "通知发送失败: "+err.Error())
-	}
+	_ = s.helperWorker().Dispatch(ctx, event)
 }
 
 func accountDisplay(account app.Account) string {
@@ -1982,7 +2638,50 @@ func masked(value string) string {
 	return "********"
 }
 func notificationSettings(m map[string]string) map[string]any {
-	return map[string]any{"email_enabled": settingBool(m["notify_email_enabled"], true), "email": m["notify_email"], "host": m["notify_host"], "port": numberString(m["notify_port"], 465), "username": m["notify_username"], "password": masked(m["notify_password"]), "secure": fallback(m["notify_secure"], "ssl"), "daily_enabled": settingBool(m["notify_daily_enabled"], false), "daily_time": fallback(m["notify_daily_time"], "00:00"), "telegram": map[string]any{"enabled": settingBool(m["notify_tg_enabled"], false), "token": masked(m["notify_tg_token"]), "chat_id": m["notify_tg_chat_id"], "proxy_type": fallback(m["notify_tg_proxy_type"], "none"), "proxy_url": m["notify_tg_proxy_url"], "proxy_ip": m["notify_tg_proxy_ip"], "proxy_port": m["notify_tg_proxy_port"], "proxy_user": m["notify_tg_proxy_user"], "proxy_pass": masked(m["notify_tg_proxy_pass"]), "allowed_user_ids": m["notify_tg_allowed_user_ids"], "confirm_ttl": numberString(m["notify_tg_confirm_ttl"], 60)}, "webhook": map[string]any{"enabled": settingBool(m["notify_wh_enabled"], false), "url": m["notify_wh_url"], "method": fallback(m["notify_wh_method"], "GET"), "request_type": fallback(m["notify_wh_request_type"], "JSON"), "headers": m["notify_wh_headers"], "body": m["notify_wh_body"]}}
+	return map[string]any{
+		"email_enabled": settingBool(m["notify_email_enabled"], true),
+		"email":         m["notify_email"], "host": m["notify_host"], "port": numberString(m["notify_port"], 465),
+		"username": m["notify_username"], "password": masked(m["notify_password"]), "secure": fallback(m["notify_secure"], "ssl"),
+		"daily_enabled": settingBool(m["notify_daily_enabled"], false), "daily_time": fallback(m["notify_daily_time"], "00:00"),
+		"telegram": map[string]any{
+			"enabled": settingBool(m["notify_tg_enabled"], false), "token": masked(m["notify_tg_token"]),
+			"chat_id": m["notify_tg_chat_id"], "proxy_type": fallback(m["notify_tg_proxy_type"], "none"),
+			"proxy_url": m["notify_tg_proxy_url"], "proxy_ip": m["notify_tg_proxy_ip"], "proxy_port": m["notify_tg_proxy_port"],
+			"proxy_user": m["notify_tg_proxy_user"], "proxy_pass": masked(m["notify_tg_proxy_pass"]),
+			"allowed_user_ids": m["notify_tg_allowed_user_ids"], "confirm_ttl": numberString(m["notify_tg_confirm_ttl"], 60),
+		},
+		"webhook": map[string]any{
+			"enabled": settingBool(m["notify_wh_enabled"], false),
+			"preset":  fallback(m["notify_wh_preset"], "custom"),
+			"url":     m["notify_wh_url"], "method": fallback(m["notify_wh_method"], "POST"),
+			"request_type": fallback(m["notify_wh_request_type"], "JSON"),
+			"headers":      masked(m["notify_wh_headers"]), "body": m["notify_wh_body"],
+		},
+		"bark": map[string]any{
+			"enabled":    settingBool(m["notify_bark_enabled"], false),
+			"url":        fallback(m["notify_bark_url"], "https://api.day.app"),
+			"device_key": masked(m["notify_bark_device_key"]),
+			"group":      fallback(m["notify_bark_group"], "ECS控制台"),
+			"sound":      m["notify_bark_sound"],
+			"basic_user": m["notify_bark_basic_user"],
+			"basic_pass": masked(m["notify_bark_basic_pass"]),
+		},
+	}
+}
+
+func validBrandLogoURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return true
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "https://") {
+		return true
+	}
+	if strings.HasPrefix(lower, "index.php?action=brand_logo") || strings.HasPrefix(lower, "static/") || strings.HasPrefix(lower, "/static/") {
+		return !strings.Contains(lower, "..")
+	}
+	return false
 }
 
 // settingBool accepts both the current 0/1 representation and values written
@@ -2100,7 +2799,7 @@ func cookieID(r *http.Request) string {
 	}
 	return c.Value
 }
-func remoteIP(r *http.Request) string {
+func rawRemoteIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err == nil {
 		return host
@@ -2212,4 +2911,11 @@ func rctx() context.Context {
 	// the deadline rather than leaking the timer indefinitely.
 	time.AfterFunc(45*time.Second, cancel)
 	return ctx
+}
+
+func diskOptionsFor(r *http.Request, c cloud.PreflightClient, region, zone, kind, spot string) ([]map[string]any, error) {
+	if p, ok := c.(cloud.SpotPreflightClient); ok && (spot == "SpotAsPriceGo" || spot == "SpotWithPriceLimit") {
+		return p.GetSystemDiskOptionsWithSpot(r.Context(), region, zone, kind, spot)
+	}
+	return c.GetSystemDiskOptions(r.Context(), region, zone, kind)
 }

@@ -57,12 +57,18 @@ func (s *Store) PurgeCloudMissing(identity, region, instance string) (bool, erro
 		return false, tx.Commit()
 	}
 	for _, id := range ids {
-		for _, table := range []string{"traffic_hourly", "traffic_daily", "billing_cache", "instance_traffic_usage", "telegram_action_tokens"} {
+		if err = archive(tx, id, true); err != nil {
+			return false, err
+		}
+		for _, table := range []string{"traffic_hourly", "traffic_daily", "billing_cache", "instance_traffic_usage", "telegram_action_tokens", "traffic_probes", "rotation_members", "keepalives", "eip_replacements"} {
 			if _, err = tx.Exec(`DELETE FROM `+table+` WHERE account_id=?`, id); err != nil {
 				return false, err
 			}
 		}
-		if _, err = tx.Exec(`DELETE FROM jobs WHERE entity_key=?`, strconv.FormatInt(id, 10)); err != nil {
+		if _, err = tx.Exec(`UPDATE dns_records SET target_kind='',target_id=0,last_status='unbound' WHERE target_kind='account' AND target_id=?`, id); err != nil {
+			return false, err
+		}
+		if _, err = tx.Exec(`DELETE FROM jobs WHERE kind IN ('delete_instance','delete_ddns') AND entity_key=?`, strconv.FormatInt(id, 10)); err != nil {
 			return false, err
 		}
 	}

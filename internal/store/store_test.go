@@ -469,7 +469,7 @@ func TestDailyTrafficDeltaUsesCumulativeSnapshots(t *testing.T) {
 	if err != nil || len(accounts) != 1 {
 		t.Fatalf("load account: %#v %v", accounts, err)
 	}
-	day := time.Date(2026, 7, 31, 12, 0, 0, 0, time.Local)
+	day := time.Date(2026, 7, 31, 12, 0, 0, 0, app.BeijingLocation)
 	if err := s.AddTrafficHistory(accounts[0].ID, 10, day.Add(-13*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
