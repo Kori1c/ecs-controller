@@ -139,7 +139,7 @@
                                 <div class="hero-traffic">
                                     <div class="hero-traffic__head">
                                         <span class="hero-traffic__label">本月流量合计</span>
-                                        <select v-model="heroPoolFilter" class="compact-select privacy-sensitive" aria-label="筛选流量账号组">
+                                        <select v-model="heroPoolFilter" class="compact-select" :class="{ 'privacy-sensitive': Boolean(heroPoolFilter) }" aria-label="筛选流量账号组">
                                             <option value="">全部账号组</option>
                                             <option v-for="opt in accountOptions" :key="'hero-pool-' + opt.value" :value="opt.value">{{ opt.label }}</option>
                                         </select>
@@ -268,7 +268,7 @@
 
                                 <div class="instances-header__controls">
                                     <input ref="instanceSearchInput" v-model="statusFilter.search" class="compact-search" placeholder="搜索备注、ID 或 IP (/)">
-                                    <select v-model="statusFilter.account" class="compact-select privacy-sensitive" aria-label="按账号筛选">
+                                    <select v-model="statusFilter.account" class="compact-select" :class="{ 'privacy-sensitive': Boolean(statusFilter.account) }" aria-label="按账号筛选">
                                         <option value="">全部账号</option>
                                         <option v-for="opt in accountOptions" :key="'flt-acc-' + opt.value" :value="opt.value">{{ opt.label }}</option>
                                     </select>
@@ -375,7 +375,7 @@
                                     </table>
                                 </div>
 
-                                <div class="inst-card-grid mobile-manage-grid">
+                                <div class="inst-card-grid inst-mobile-cards">
                                     <article v-for="item in filteredStatusInstances" :key="'mob-card-' + item.id" class="inst-card">
                                         <div class="inst-card__head">
                                             <div class="min-w-0">
@@ -823,7 +823,7 @@
                                 <div>
                                     <p class="subtle-label">DDNS</p>
                                     <h3 class="mt-1 text-lg font-bold">动态域名解析</h3>
-                                    <p class="mt-2 text-sm leading-6 text-[#6f7787]">
+                                    <p class="mt-2 text-sm leading-6 text-[var(--muted)]">
                                         默认使用 Cloudflare。系统会在 ECS 创建、实例启动后和手动同步时，把公网 IP 写入 A 记录。
                                     </p>
                                 </div>
@@ -1068,7 +1068,9 @@
 
                     <section v-if="currentMenu === 'about' && isAdmin" class="glass-panel section-panel about-section">
                         <div class="about-hero">
-                            <div class="about-hero__mark" aria-hidden="true">06</div>
+                            <div class="about-hero__mark" aria-hidden="true">
+                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6"/><path d="M12 7.2h.01"/></svg>
+                            </div>
                             <div>
                                 <p class="subtle-label">项目说明</p>
                                 <h2 class="about-hero__title">关于 {{ appBrandName }}</h2>
@@ -3047,12 +3049,21 @@
 
                     const values = raw.map((item) => Math.max(0, Number(item.value) || 0));
                     const rawMax = Math.max(...values, 0);
-                    const yMax = rawMax <= 0 ? 1 : rawMax * 1.15;
-                    const yTicks = [0, 0.33, 0.66, 1].map((ratio) => {
-                        const val = yMax * ratio;
+                    const rawTarget = rawMax <= 0 ? 3 : rawMax * 1.12;
+                    const rawStep = rawTarget / 3;
+                    const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+                    const norm = rawStep / mag;
+                    const niceMult = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+                    const step = niceMult * mag;
+                    const yMax = step * 3;
+                    const yTicks = [0, 1, 2, 3].map((idx) => {
+                        const val = step * idx;
+                        const label = val === 0
+                            ? '0G'
+                            : (val >= 1 ? `${Number(val.toFixed(1))}G` : `${Math.round(val * 1024)}M`);
                         return {
-                            y: Number((padTop + plotHeight * (1 - ratio)).toFixed(1)),
-                            label: val >= 1 ? `${val.toFixed(1)}G` : `${Math.round(val * 1024)}M`
+                            y: Number((padTop + plotHeight * (1 - idx / 3)).toFixed(1)),
+                            label
                         };
                     });
 

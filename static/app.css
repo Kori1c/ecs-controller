@@ -2659,7 +2659,8 @@ input[type="number"]::-webkit-inner-spin-button {
     flex-direction: column;
     gap: 20px;
     min-width: 0;
-    align-self: start;
+    width: 100%;
+    align-self: stretch;
 }
 
 .mobile-bottom-nav {
@@ -5301,6 +5302,7 @@ input[type="number"]::-webkit-inner-spin-button {
     display: flex;
     flex-direction: column;
     gap: 16px;
+    width: 100%;
 }
 
 .top-nav {
@@ -5437,6 +5439,7 @@ input[type="number"]::-webkit-inner-spin-button {
     display: flex;
     flex-direction: column;
     gap: 16px;
+    width: 100%;
 }
 
 .hero-bento {
@@ -5953,6 +5956,10 @@ input[type="number"]::-webkit-inner-spin-button {
     grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.inst-mobile-cards {
+    display: none;
+}
+
 .inst-card {
     display: flex;
     flex-direction: column;
@@ -6087,6 +6094,10 @@ input[type="number"]::-webkit-inner-spin-button {
 
     .inst-table-wrap {
         display: none;
+    }
+
+    .inst-mobile-cards {
+        display: grid;
     }
 
     .inst-card-grid--two {
