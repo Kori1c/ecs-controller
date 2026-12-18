@@ -282,4 +282,24 @@ func TestRunWindowAndDNSBindingsAndTrafficWarningsValidation(t *testing.T) {
 	if code != 200 || bindRes["success"] != true {
 		t.Fatalf("save_dns_binding code=%d res=%#v", code, bindRes)
 	}
+
+	_ = st.SetSetting("ddns_domain", "example.com")
+	_ = st.UpsertAccount(app.Account{ID: 1, AccessKeyID: "ak", RegionID: "cn-hk", GroupKey: "g1", InstanceID: "i-1", InstanceStatus: "Stopped", StoppedMode: "KeepCharging"})
+	statusResp, err := hc.Get(hs.URL + "/index.php?action=get_status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statusResp.Body.Close()
+	var statusBody struct {
+		Data []struct {
+			StoppedMode  string   `json:"stoppedMode"`
+			DNSHostnames []string `json:"dnsHostnames"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(statusResp.Body).Decode(&statusBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(statusBody.Data) != 1 || statusBody.Data[0].StoppedMode != "KeepCharging" || len(statusBody.Data[0].DNSHostnames) != 1 || statusBody.Data[0].DNSHostnames[0] != "example.com" {
+		t.Fatalf("unexpected get_status payload: %+v", statusBody.Data)
+	}
 }

@@ -872,6 +872,22 @@ func laterTimestamp(current, candidate string) string {
 func (s *Server) status(w http.ResponseWriter) {
 	accounts, _ := s.Store.LoadAccounts(false)
 	pendingSwaps, _ := s.Store.ListPendingEIPSwaps()
+	bindings, _ := s.Store.ListDNSBindings()
+	ddnsDomain := strings.Trim(strings.ToLower(strings.TrimSpace(s.Store.GetSetting("ddns_domain", ""))), ".")
+	dnsByAccount := map[int64][]string{}
+	for _, b := range bindings {
+		if !b.Enabled {
+			continue
+		}
+		fqdn, _, err := notify.SplitHostname(ddnsDomain, b.Hostname)
+		host := strings.ToLower(strings.TrimSpace(b.Hostname))
+		if err == nil && fqdn != "" {
+			host = fqdn
+		}
+		if host != "" {
+			dnsByAccount[b.AccountID] = append(dnsByAccount[b.AccountID], host)
+		}
+	}
 	data := make([]map[string]any, 0)
 	for _, a := range accounts {
 		if a.InstanceID == "" {
@@ -885,7 +901,11 @@ func (s *Server) status(w http.ResponseWriter) {
 		if label == "" {
 			label = a.AccessKeyID
 		}
-		item := map[string]any{"id": a.ID, "accountId": a.ID, "instanceId": a.InstanceID, "instanceName": a.InstanceName, "instanceType": a.InstanceType, "cpu": a.CPU, "memory": a.Memory, "osName": a.OSName, "region": a.RegionID, "regionId": a.RegionID, "regionName": a.RegionID, "status": a.InstanceStatus, "instanceStatus": a.InstanceStatus, "publicIp": a.PublicIP, "privateIp": a.PrivateIP, "trafficUsed": a.TrafficUsed, "flow_used": a.TrafficUsed, "flow_total": a.MaxTraffic, "percentageOfUse": percent, "rate95": percent >= float64(numberString(s.Store.GetSetting("traffic_threshold", ""), 95)), "maxTraffic": a.MaxTraffic, "remark": a.Remark, "accountLabel": label + " / " + a.RegionID, "groupKey": a.GroupKey, "healthStatus": a.HealthStatus, "trafficStatus": a.TrafficAPIStatus, "trafficMessage": a.TrafficAPIMessage, "trafficScope": trafficScope(a.TrafficAPIStatus), "internetMaxBandwidthOut": a.InternetBandwidth, "publicIpMode": a.PublicIPMode, "eipAllocationId": a.EIPAllocationID, "eipAddress": a.EIPAddress, "eipManaged": a.EIPManaged, "cloudPresence": a.CloudPresence, "missingSince": a.MissingSince, "operationLocked": a.IsDeleted == 1 || a.CloudPresence == "missing", "softFuseState": a.SoftFuseState, "runWindow": map[string]any{"enabled": a.WindowEnabled, "dailyStart": a.WindowDailyStart, "dailyEnd": a.WindowDailyEnd, "monthDays": a.WindowMonthDays}}
+		dnsHosts := dnsByAccount[a.ID]
+		if dnsHosts == nil {
+			dnsHosts = []string{}
+		}
+		item := map[string]any{"id": a.ID, "accountId": a.ID, "instanceId": a.InstanceID, "instanceName": a.InstanceName, "instanceType": a.InstanceType, "cpu": a.CPU, "memory": a.Memory, "osName": a.OSName, "region": a.RegionID, "regionId": a.RegionID, "regionName": a.RegionID, "status": a.InstanceStatus, "instanceStatus": a.InstanceStatus, "stoppedMode": a.StoppedMode, "publicIp": a.PublicIP, "privateIp": a.PrivateIP, "trafficUsed": a.TrafficUsed, "flow_used": a.TrafficUsed, "flow_total": a.MaxTraffic, "percentageOfUse": percent, "rate95": percent >= float64(numberString(s.Store.GetSetting("traffic_threshold", ""), 95)), "maxTraffic": a.MaxTraffic, "remark": a.Remark, "accountLabel": label + " / " + a.RegionID, "groupKey": a.GroupKey, "healthStatus": a.HealthStatus, "trafficStatus": a.TrafficAPIStatus, "trafficMessage": a.TrafficAPIMessage, "trafficScope": trafficScope(a.TrafficAPIStatus), "internetMaxBandwidthOut": a.InternetBandwidth, "publicIpMode": a.PublicIPMode, "eipAllocationId": a.EIPAllocationID, "eipAddress": a.EIPAddress, "eipManaged": a.EIPManaged, "cloudPresence": a.CloudPresence, "missingSince": a.MissingSince, "operationLocked": a.IsDeleted == 1 || a.CloudPresence == "missing", "softFuseState": a.SoftFuseState, "dnsHostnames": dnsHosts, "runWindow": map[string]any{"enabled": a.WindowEnabled, "dailyStart": a.WindowDailyStart, "dailyEnd": a.WindowDailyEnd, "monthDays": a.WindowMonthDays}}
 		if sw, ok := pendingSwaps[a.ID]; ok {
 			item["pendingEipSwap"] = sw
 		}
