@@ -25,15 +25,24 @@ test('CSS defines refined dark tokens, privacy mask, KPI strip, and nowrap summa
     assert.ok(css.includes('.history-svg'));
 });
 
-test('template includes theme switcher, privacy toggle, KPI strip, unified view, IP copy, and SVG history modal', () => {
+test('template includes theme switcher, privacy toggle, Top-Nav, Hero Bento, unified workbench, IP copy, and SVG history', () => {
     assert.ok(template.includes("ecs_theme_mode"));
     assert.ok(template.includes("ecs_privacy_mode"));
     assert.ok(template.includes('cycleThemeMode'));
     assert.ok(template.includes('togglePrivacyMode'));
+    assert.ok(template.includes('class="glass-panel top-nav"'));
+    assert.ok(template.includes('class="glass-panel hero-bento"'));
+    assert.ok(template.includes('class="hero-trend"'));
+    assert.ok(template.includes('class="glass-panel instances-bento"'));
+    assert.ok(template.includes('class="inst-table"'));
+    assert.ok(template.includes('inst-card-grid'));
     assert.ok(template.includes('instanceOverview'));
     assert.ok(template.includes('instanceViewMode'));
     assert.ok(template.includes('copyCredential(item.publicIp)'));
+    assert.ok(template.includes('copyCredential(inst.publicIp)'));
     assert.ok(template.includes('openTrafficHistory'));
     assert.ok(template.includes('action=get_history'));
     assert.ok(template.includes('historyChart'));
+    assert.ok(!/<app-select\b(?:[^"'>]|"[^"]*"|'[^']*')*\/>/.test(template), 'self-closing app-select breaks HTML5 DOM parsing');
+    assert.ok(!/<time-picker\b(?:[^"'>]|"[^"]*"|'[^']*')*\/>/.test(template), 'self-closing time-picker breaks HTML5 DOM parsing');
 });
