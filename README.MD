@@ -6,14 +6,14 @@
 
 ## 主要功能
 
-- 查看实例状态、规格、公网 IP 和流量。
-- 同时查看每台实例的流量（CMS）和账号流量（CDT），支持流量超限告警或自动关机。
-- 创建、启动、停止和释放 ECS，以及更换由面板创建并管理的弹性公网 IP（EIP）。
+- 查看实例状态、规格、公网 IP 和流量，支持单机运行时间窗（含跨零点与每月日期）。
+- 同时查看每台实例的流量（CMS）和账号流量（CDT），支持**多级流量预警**、**高水位二次采样复核**、`StopCharging` 自动降级及**不断电软熔断（解绑 EIP / 阻断出站安全组）**。
+- 创建、启动、停止和释放 ECS，以及**无损更换弹性公网 IP**（保留原 EIP 线路/带宽/共享带宽包，可选先保留旧 IP 回退或确认释放）。
 - 定时开关机、停机保活和每月自动开机。
-- Telegram、邮件、接口回调（Webhook）通知和每日流量摘要，支持 Telegram 远程控制。
-- 自动将公网 IP 同步到 Cloudflare 域名（DDNS）。
-- 查看余额和消费账单，支持 Passkey 登录、自定义名称和 Logo。
-- 加密数据备份与恢复，支持跨机器迁移。
+- Telegram（支持逗号分隔多接收人及远程控制）、邮件、**Bark（iOS）**、接口回调（Webhook）通知与每日流量摘要。
+- 自动与显式多域名 DDNS 同步（支持 **Cloudflare / 阿里云 DNS / DNSPod / 华为云 DNS**，支持 `@` 根域名，停机不写空记录）。
+- 查看余额和消费账单，支持 Passkey 登录、**只读 API Key（`/api/v1/widget/summary`）**、自定义名称和 Logo。
+- 本地 Argon2id 加密 `.ecsbkp` 备份恢复与 **WebDAV / S3 定时异地备份**，支持跨机器迁移。
 
 ## 部署
 
@@ -109,6 +109,83 @@ unset ECS_NEW_PASSWORD
 | [AliyunCDTReadOnlyAccess](https://help.aliyun.com/zh/ram/developer-reference/aliyuncdtreadonlyaccess) | 读取账号流量（CDT） |
 
 注意：这是方便配置的方案，不是权限最少的方案。`AliyunECSFullAccess` 也允许创建和删除 ECS；只授予 ECS 只读权限则无法自动关机。
+
+### 推荐自定义 RAM 最小权限策略 JSON（可直接复制）
+
+#### 1. 极简风控版（只读监控 + 启停 / 节省停机 + 可选费用查询）
+
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeInstances",
+        "ecs:DescribeRegions",
+        "ecs:DescribeZones",
+        "ecs:StartInstance",
+        "ecs:StopInstance",
+        "cms:QueryMetricList",
+        "cms:DescribeMetricList",
+        "cdt:GetCdtServiceStatus",
+        "cdt:ListCdtInternetTraffic",
+        "bss:QueryAccountBalance",
+        "bss:QueryBillOverview",
+        "bss:QueryInstanceBill"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+#### 2. 全功能版（含创建/释放实例、无损换 EIP、共享带宽包、安全组软熔断、AliDNS）
+
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecs:Describe*",
+        "ecs:RunInstances",
+        "ecs:StartInstance",
+        "ecs:StopInstance",
+        "ecs:DeleteInstance",
+        "ecs:CreateSecurityGroup",
+        "ecs:DeleteSecurityGroup",
+        "ecs:AuthorizeSecurityGroup",
+        "ecs:AuthorizeSecurityGroupEgress",
+        "ecs:ModifyInstanceAttribute",
+        "vpc:Describe*",
+        "vpc:CreateVpc",
+        "vpc:DeleteVpc",
+        "vpc:CreateVSwitch",
+        "vpc:DeleteVSwitch",
+        "vpc:AllocateEipAddress",
+        "vpc:AssociateEipAddress",
+        "vpc:UnassociateEipAddress",
+        "vpc:ReleaseEipAddress",
+        "vpc:AddCommonBandwidthPackageIp",
+        "vpc:RemoveCommonBandwidthPackageIp",
+        "cms:QueryMetricList",
+        "cms:DescribeMetricList",
+        "cdt:GetCdtServiceStatus",
+        "cdt:ListCdtInternetTraffic",
+        "alidns:DescribeDomainRecords",
+        "alidns:AddDomainRecord",
+        "alidns:UpdateDomainRecord",
+        "bss:QueryAccountBalance",
+        "bss:QueryBillOverview",
+        "bss:QueryInstanceBill"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
 
 ### 按需添加的权限
 

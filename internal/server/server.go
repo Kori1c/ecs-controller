@@ -188,6 +188,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.json(w, 200, map[string]any{"ok": true, "initialized": s.Store.IsInitialized()})
 		return
 	}
+	if r.URL.Path == "/api/v1/widget/summary" {
+		s.widgetSummary(w, r)
+		return
+	}
 	action := r.URL.Query().Get("action")
 	if action == "" && (r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/index.php") {
 		s.serveTemplate(w)
@@ -452,6 +456,32 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.deleteInstance(w, data)
 	case "replace_instance_ip":
 		s.replaceIP(w, data)
+	case "inspect_eip":
+		s.inspectEIP(w, data)
+	case "confirm_eip_swap":
+		s.confirmEIPSwap(w, data)
+	case "rollback_eip_swap":
+		s.rollbackEIPSwap(w, data)
+	case "recover_soft_fuse":
+		s.recoverSoftFuse(w, data)
+	case "save_instance_window":
+		s.saveInstanceWindow(w, data)
+	case "list_dns_bindings":
+		s.listDNSBindings(w)
+	case "save_dns_binding":
+		s.saveDNSBinding(w, data)
+	case "delete_dns_binding":
+		s.deleteDNSBinding(w, data)
+	case "sync_dns_bindings":
+		s.syncDNSBindings(w, data)
+	case "list_api_keys":
+		s.listAPIKeys(w)
+	case "create_api_key":
+		s.createAPIKey(w, data)
+	case "delete_api_key":
+		s.deleteAPIKey(w, data)
+	case "run_remote_backup":
+		s.runRemoteBackup(w)
 	case "refresh_account", "sync_account_group", "restore_schedule_block":
 		if action == "refresh_account" {
 			s.refreshAccount(w, data)
@@ -474,7 +504,7 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.fetchInstances(w, data)
 	case "test_account":
 		s.testAccount(w, r, data)
-	case "send_test_email", "send_test_telegram", "send_test_webhook":
+	case "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark":
 		s.testNotification(w, action, data)
 	default:
 		s.error(w, 404, "未知操作")
@@ -533,7 +563,7 @@ func (s *Server) config(w http.ResponseWriter) {
 			m.used = m.fallbackUsed
 		}
 	}
-	result := map[string]any{"admin_password": "********", "admin_password_set": s.Store.IsInitialized(), "password_login_enabled": settingBool(settings["password_login_enabled"], true), "passkey_count": s.Store.PasskeyCount(), "traffic_threshold": numberString(settings["traffic_threshold"], 95), "shutdown_mode": fallback(settings["shutdown_mode"], "KeepCharging"), "threshold_action": fallback(settings["threshold_action"], "stop_and_notify"), "keep_alive": settings["keep_alive"] == "1", "monthly_auto_start": settings["monthly_auto_start"] == "1", "api_interval": numberString(settings["api_interval"], 600), "enable_billing": settings["enable_billing"] == "1", "AppBrand": map[string]any{"name": fallback(settings["app_name"], "ECS 控制台"), "logo_url": settings["app_logo_url"]}, "Notification": notificationSettings(settings), "Ddns": map[string]any{"enabled": settings["ddns_enabled"] == "1", "provider": fallback(settings["ddns_provider"], "cloudflare"), "domain": settings["ddns_domain"], "cloudflare": map[string]any{"zone_id": settings["ddns_cf_zone_id"], "token": masked(settings["ddns_cf_token"]), "proxied": settings["ddns_cf_proxied"] == "1"}}, "Accounts": []any{}}
+	result := map[string]any{"admin_password": "********", "admin_password_set": s.Store.IsInitialized(), "password_login_enabled": settingBool(settings["password_login_enabled"], true), "passkey_count": s.Store.PasskeyCount(), "traffic_threshold": numberString(settings["traffic_threshold"], 95), "traffic_warnings": settings["traffic_warnings"], "high_sample_confirm": settings["high_sample_confirm"] == "1", "shutdown_mode": fallback(settings["shutdown_mode"], "KeepCharging"), "threshold_action": fallback(settings["threshold_action"], "stop_and_notify"), "keep_alive": settings["keep_alive"] == "1", "monthly_auto_start": settings["monthly_auto_start"] == "1", "api_interval": numberString(settings["api_interval"], 600), "enable_billing": settings["enable_billing"] == "1", "AppBrand": map[string]any{"name": fallback(settings["app_name"], "ECS 控制台"), "logo_url": settings["app_logo_url"]}, "Notification": notificationSettings(settings), "Ddns": map[string]any{"enabled": settings["ddns_enabled"] == "1", "provider": fallback(settings["ddns_provider"], "cloudflare"), "domain": settings["ddns_domain"], "access_id": settings["ddns_access_id"], "secret": masked(settings["ddns_secret"]), "cloudflare": map[string]any{"zone_id": settings["ddns_cf_zone_id"], "token": masked(settings["ddns_cf_token"]), "proxied": settings["ddns_cf_proxied"] == "1"}}, "RemoteBackup": remoteBackupSettings(settings), "Accounts": []any{}}
 	items := result["Accounts"].([]any)
 	for _, g := range groups {
 		m := metrics[g.GroupKey]
@@ -841,6 +871,7 @@ func laterTimestamp(current, candidate string) string {
 
 func (s *Server) status(w http.ResponseWriter) {
 	accounts, _ := s.Store.LoadAccounts(false)
+	pendingSwaps, _ := s.Store.ListPendingEIPSwaps()
 	data := make([]map[string]any, 0)
 	for _, a := range accounts {
 		if a.InstanceID == "" {
@@ -854,7 +885,11 @@ func (s *Server) status(w http.ResponseWriter) {
 		if label == "" {
 			label = a.AccessKeyID
 		}
-		data = append(data, map[string]any{"id": a.ID, "accountId": a.ID, "instanceId": a.InstanceID, "instanceName": a.InstanceName, "instanceType": a.InstanceType, "cpu": a.CPU, "memory": a.Memory, "osName": a.OSName, "region": a.RegionID, "regionId": a.RegionID, "regionName": a.RegionID, "status": a.InstanceStatus, "instanceStatus": a.InstanceStatus, "publicIp": a.PublicIP, "privateIp": a.PrivateIP, "trafficUsed": a.TrafficUsed, "flow_used": a.TrafficUsed, "flow_total": a.MaxTraffic, "percentageOfUse": percent, "rate95": percent >= float64(numberString(s.Store.GetSetting("traffic_threshold", ""), 95)), "maxTraffic": a.MaxTraffic, "remark": a.Remark, "accountLabel": label + " / " + a.RegionID, "groupKey": a.GroupKey, "healthStatus": a.HealthStatus, "trafficStatus": a.TrafficAPIStatus, "trafficMessage": a.TrafficAPIMessage, "trafficScope": trafficScope(a.TrafficAPIStatus), "internetMaxBandwidthOut": a.InternetBandwidth, "publicIpMode": a.PublicIPMode, "eipAllocationId": a.EIPAllocationID, "eipAddress": a.EIPAddress, "eipManaged": a.EIPManaged, "cloudPresence": a.CloudPresence, "missingSince": a.MissingSince, "operationLocked": a.IsDeleted == 1 || a.CloudPresence == "missing"})
+		item := map[string]any{"id": a.ID, "accountId": a.ID, "instanceId": a.InstanceID, "instanceName": a.InstanceName, "instanceType": a.InstanceType, "cpu": a.CPU, "memory": a.Memory, "osName": a.OSName, "region": a.RegionID, "regionId": a.RegionID, "regionName": a.RegionID, "status": a.InstanceStatus, "instanceStatus": a.InstanceStatus, "publicIp": a.PublicIP, "privateIp": a.PrivateIP, "trafficUsed": a.TrafficUsed, "flow_used": a.TrafficUsed, "flow_total": a.MaxTraffic, "percentageOfUse": percent, "rate95": percent >= float64(numberString(s.Store.GetSetting("traffic_threshold", ""), 95)), "maxTraffic": a.MaxTraffic, "remark": a.Remark, "accountLabel": label + " / " + a.RegionID, "groupKey": a.GroupKey, "healthStatus": a.HealthStatus, "trafficStatus": a.TrafficAPIStatus, "trafficMessage": a.TrafficAPIMessage, "trafficScope": trafficScope(a.TrafficAPIStatus), "internetMaxBandwidthOut": a.InternetBandwidth, "publicIpMode": a.PublicIPMode, "eipAllocationId": a.EIPAllocationID, "eipAddress": a.EIPAddress, "eipManaged": a.EIPManaged, "cloudPresence": a.CloudPresence, "missingSince": a.MissingSince, "operationLocked": a.IsDeleted == 1 || a.CloudPresence == "missing", "softFuseState": a.SoftFuseState, "runWindow": map[string]any{"enabled": a.WindowEnabled, "dailyStart": a.WindowDailyStart, "dailyEnd": a.WindowDailyEnd, "monthDays": a.WindowMonthDays}}
+		if sw, ok := pendingSwaps[a.ID]; ok {
+			item["pendingEipSwap"] = sw
+		}
+		data = append(data, item)
 	}
 	s.json(w, 200, map[string]any{"data": data, "system_last_run": s.Store.LastRun(), "sync_interval": numberString(s.Store.GetSetting("api_interval", ""), 600), "sensitive_visible": true})
 }
@@ -913,6 +948,20 @@ func (s *Server) saveConfig(data map[string]any) error {
 			return err
 		}
 	}
+	if rawWarnings, present := data["traffic_warnings"]; present {
+		warningsStr := strings.TrimSpace(stringValue(rawWarnings))
+		if _, err := app.ParseWarningLevels(warningsStr, float64(threshold)); err != nil {
+			return err
+		}
+		if err := s.Store.SetSetting("traffic_warnings", warningsStr); err != nil {
+			return err
+		}
+	}
+	if _, present := data["high_sample_confirm"]; present {
+		if err := s.Store.SetSetting("high_sample_confirm", bool01(data["high_sample_confirm"])); err != nil {
+			return err
+		}
+	}
 	if brand, ok := data["AppBrand"].(map[string]any); ok {
 		_ = s.Store.SetSetting("app_name", brandName)
 		_ = s.Store.SetSetting("app_logo_url", stringValue(brand["logo_url"]))
@@ -921,10 +970,47 @@ func (s *Server) saveConfig(data map[string]any) error {
 		_ = s.Store.SetSetting("ddns_enabled", bool01(ddns["enabled"]))
 		_ = s.Store.SetSetting("ddns_provider", stringValue(ddns["provider"]))
 		_ = s.Store.SetSetting("ddns_domain", stringValue(ddns["domain"]))
+		if _, hasAccessID := ddns["access_id"]; hasAccessID {
+			_ = s.Store.SetSetting("ddns_access_id", stringValue(ddns["access_id"]))
+		}
+		if err := s.saveSecretField("ddns_secret", ddns, "secret"); err != nil {
+			return err
+		}
 		if cf, ok := ddns["cloudflare"].(map[string]any); ok {
 			_ = s.Store.SetSetting("ddns_cf_zone_id", stringValue(cf["zone_id"]))
 			_ = s.Store.SetSetting("ddns_cf_proxied", bool01(cf["proxied"]))
 			if err := s.saveSecretField("ddns_cf_token", cf, "token"); err != nil {
+				return err
+			}
+		}
+	}
+	if rb, ok := data["RemoteBackup"].(map[string]any); ok {
+		rbType := fallback(stringValue(rb["type"]), "webdav")
+		rbInterval := maxInt(number(rb["interval_hours"], 24), 1)
+		rbRetain := maxInt(number(rb["retain"], 7), 1)
+		for key, value := range map[string]any{
+			"remote_backup_enabled":        bool01(rb["enabled"]),
+			"remote_backup_type":           rbType,
+			"remote_backup_interval_hours": rbInterval,
+			"remote_backup_retain":         rbRetain,
+			"remote_backup_webdav_url":     stringValue(rb["webdav_url"]),
+			"remote_backup_webdav_user":    stringValue(rb["webdav_user"]),
+			"remote_backup_s3_endpoint":    stringValue(rb["s3_endpoint"]),
+			"remote_backup_s3_region":      fallback(stringValue(rb["s3_region"]), "us-east-1"),
+			"remote_backup_s3_bucket":      stringValue(rb["s3_bucket"]),
+			"remote_backup_prefix":         stringValue(rb["s3_prefix"]),
+			"remote_backup_s3_access_key":  stringValue(rb["s3_access_key"]),
+		} {
+			if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
+				return err
+			}
+		}
+		for _, pair := range []struct{ settingKey, field string }{
+			{"remote_backup_password", "password"},
+			{"remote_backup_webdav_pass", "webdav_pass"},
+			{"remote_backup_s3_secret_key", "s3_secret_key"},
+		} {
+			if err := s.saveSecretField(pair.settingKey, rb, pair.field); err != nil {
 				return err
 			}
 		}
@@ -956,6 +1042,25 @@ func (s *Server) saveConfig(data map[string]any) error {
 				if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
 					return err
 				}
+			}
+		}
+		if bark, ok := notify["bark"].(map[string]any); ok {
+			for key, value := range map[string]any{
+				"notify_bark_enabled":    bool01(bark["enabled"]),
+				"notify_bark_server_url": bark["server_url"],
+				"notify_bark_group":      bark["group"],
+				"notify_bark_sound":      bark["sound"],
+				"notify_bark_basic_user": bark["basic_user"],
+			} {
+				if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
+					return err
+				}
+			}
+			if err := s.saveSecretField("notify_bark_device_key", bark, "device_key"); err != nil {
+				return err
+			}
+			if err := s.saveSecretField("notify_bark_basic_pass", bark, "basic_pass"); err != nil {
+				return err
 			}
 		}
 	}
@@ -1510,7 +1615,34 @@ func (s *Server) replaceIP(w http.ResponseWriter, data map[string]any) {
 		return
 	}
 	oldAllocationID, oldIP := a.EIPAllocationID, a.PublicIP
-	alloc, ip, err := allocateEIP(rctx(), client, a.RegionID, a.InternetBandwidth)
+	keepOld := truthy(data["keepOld"])
+	var oldProfile *app.EIPProfile
+	var alloc, ip string
+	if pClient, ok := client.(cloud.EIPProfileClient); ok {
+		if inspected, inspectErr := pClient.InspectEIPProfile(rctx(), a.RegionID, oldAllocationID); inspectErr == nil && inspected != nil {
+			oldProfile = inspected
+			bw := inspected.Bandwidth
+			if bw <= 0 {
+				bw = a.InternetBandwidth
+			}
+			opts := cloud.EIPAllocateOptions{
+				RegionID:           a.RegionID,
+				Bandwidth:          strconv.Itoa(maxInt(bw, 1)),
+				ISP:                inspected.ISP,
+				Netmode:            inspected.Netmode,
+				InternetChargeType: inspected.InternetChargeType,
+				InstanceChargeType: inspected.InstanceChargeType,
+				ResourceGroupID:    inspected.ResourceGroupID,
+				Name:               inspected.Name,
+				ClientToken:        randomToken(12),
+			}
+			alloc, ip, err = pClient.AllocateEIPWithProfile(rctx(), opts)
+		} else {
+			alloc, ip, err = allocateEIP(rctx(), client, a.RegionID, a.InternetBandwidth)
+		}
+	} else {
+		alloc, ip, err = allocateEIP(rctx(), client, a.RegionID, a.InternetBandwidth)
+	}
 	if err != nil {
 		s.error(w, 400, err.Error())
 		return
@@ -1527,15 +1659,65 @@ func (s *Server) replaceIP(w http.ResponseWriter, data map[string]any) {
 		s.error(w, 400, "新 EIP 绑定失败: "+err.Error())
 		return
 	}
-	if err = client.ReleaseEIP(rctx(), a.RegionID, oldAllocationID); err != nil && !cloud.IsNotFound(err) {
-		s.Store.AddLog("warning", "旧 EIP 释放失败: "+err.Error())
+	cbwpID := ""
+	if oldProfile != nil && oldProfile.BandwidthPackageID != "" {
+		cbwpID = oldProfile.BandwidthPackageID
+		if pClient, ok := client.(cloud.EIPProfileClient); ok {
+			if addErr := pClient.AddCommonBandwidthPackageIP(rctx(), a.RegionID, cbwpID, alloc); addErr != nil {
+				s.Store.AddLog("warning", fmt.Sprintf("新 EIP %s 加入共享带宽包 %s 失败: %v", ip, cbwpID, addErr))
+			}
+		}
+	}
+	var swapRecord *app.EIPSwap
+	if keepOld {
+		profRaw := ""
+		if oldProfile != nil {
+			if b, mErr := json.Marshal(oldProfile); mErr == nil {
+				profRaw = string(b)
+			}
+		}
+		createdSwap, swErr := s.Store.CreateEIPSwap(app.EIPSwap{
+			AccountID:          a.ID,
+			InstanceID:         a.InstanceID,
+			RegionID:           a.RegionID,
+			OldAllocationID:    oldAllocationID,
+			OldIP:              oldIP,
+			NewAllocationID:    alloc,
+			NewIP:              ip,
+			BandwidthPackageID: cbwpID,
+			ProfileJSON:        profRaw,
+			Status:             "pending_confirm",
+		})
+		if swErr != nil {
+			s.Store.AddLog("warning", "换 IP 状态保存失败（旧 EIP 已保留）: "+swErr.Error())
+		} else {
+			swapRecord = &createdSwap
+		}
+	} else {
+		if cbwpID != "" {
+			if pClient, ok := client.(cloud.EIPProfileClient); ok {
+				if remErr := pClient.RemoveCommonBandwidthPackageIP(rctx(), a.RegionID, cbwpID, oldAllocationID); remErr != nil && !cloud.IsNotFound(remErr) {
+					s.Store.AddLog("warning", "从共享带宽包移除旧 EIP 失败: "+remErr.Error())
+				}
+			}
+		}
+		if err = client.ReleaseEIP(rctx(), a.RegionID, oldAllocationID); err != nil && !cloud.IsNotFound(err) {
+			s.Store.AddLog("warning", "旧 EIP 释放失败: "+err.Error())
+		}
 	}
 	if err := s.Store.UpdateNetwork(id, map[string]any{"eip_allocation_id": alloc, "eip_address": ip, "public_ip": ip, "public_ip_mode": "eip", "eip_managed": true}); err != nil {
 		s.error(w, 500, "新 EIP 已绑定，但本地状态保存失败: "+err.Error())
 		return
 	}
+	if updated, loadErr := s.Store.Account(id, false); loadErr == nil && updated != nil {
+		s.syncAccountDNS(rctx(), *updated)
+	}
 	s.dispatchEvent(rctx(), notify.Event{Title: "公网 IP 已更换", Summary: fmt.Sprintf("%s 的公网 IP 已更换", accountDisplay(*a)), AccountID: accountDisplay(*a), Text: fmt.Sprintf("【ECS 控制台】公网 IP 已更换\n实例: %s\n旧 IP: %s\n新 IP: %s\n区域: %s", accountDisplay(*a), oldIP, ip, a.RegionID), Fields: map[string]string{"old_ip": oldIP, "new_ip": ip, "instance_id": a.InstanceID}})
-	s.json(w, 200, map[string]any{"success": true, "message": "公网 IP 已更换", "data": map[string]any{"publicIp": ip, "publicIpMode": "eip", "eipAllocationId": alloc, "eipAddress": ip, "internetMaxBandwidthOut": a.InternetBandwidth}})
+	respPayload := map[string]any{"publicIp": ip, "publicIpMode": "eip", "eipAllocationId": alloc, "eipAddress": ip, "internetMaxBandwidthOut": a.InternetBandwidth}
+	if swapRecord != nil {
+		respPayload["pendingEipSwap"] = swapRecord
+	}
+	s.json(w, 200, map[string]any{"success": true, "message": map[bool]string{true: "公网 IP 已更换（旧 EIP 已保留，待确认释放）", false: "公网 IP 已更换"}[keepOld], "data": respPayload})
 }
 
 func allocateEIP(ctx context.Context, client cloud.Client, region string, bandwidth int) (string, string, error) {
@@ -1874,8 +2056,38 @@ func (s *Server) testNotification(w http.ResponseWriter, action string, data map
 		if clientErr != nil {
 			err = clientErr
 		} else {
-			err = client.SendMessage(ctx, stringValue(cfg["chat_id"]), "ECS 控制台测试消息", nil)
+			chatIDs := notify.SplitChatIDs(stringValue(cfg["chat_id"]))
+			if len(chatIDs) == 0 {
+				err = fmt.Errorf("请填写 Telegram User ID")
+			} else {
+				for _, cid := range chatIDs {
+					if sendErr := client.SendMessage(ctx, cid, "ECS 控制台测试消息", nil); sendErr != nil {
+						err = sendErr
+						break
+					}
+				}
+			}
 		}
+	case "send_test_bark":
+		cfg, _ := data["bark"].(map[string]any)
+		settings := s.Store.Settings()
+		deviceKey := stringValue(cfg["device_key"])
+		if deviceKey == "********" {
+			deviceKey, _ = s.Store.OpenSecret(settings["notify_bark_device_key"])
+		}
+		basicPass := stringValue(cfg["basic_pass"])
+		if basicPass == "********" {
+			basicPass, _ = s.Store.OpenSecret(settings["notify_bark_basic_pass"])
+		}
+		err = notify.SendBark(ctx, notify.BarkConfig{
+			Enabled:   true,
+			ServerURL: fallback(stringValue(cfg["server_url"]), settings["notify_bark_server_url"]),
+			DeviceKey: deviceKey,
+			Group:     fallback(stringValue(cfg["group"]), settings["notify_bark_group"]),
+			Sound:     fallback(stringValue(cfg["sound"]), settings["notify_bark_sound"]),
+			BasicUser: fallback(stringValue(cfg["basic_user"]), settings["notify_bark_basic_user"]),
+			BasicPass: basicPass,
+		}, "ECS 控制台测试通知", "Bark 通知通道测试成功。")
 	case "send_test_email":
 		settings := s.Store.Settings()
 		password, _ := s.Store.OpenSecret(settings["notify_password"])
@@ -1979,7 +2191,7 @@ func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 }
 func (s *Server) mutating(a string) bool {
 	switch a {
-	case "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "control_instance", "delete_instance", "replace_instance_ip", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "start_update", "passkey_register_start", "passkey_register_finish", "create_backup", "restore_backup":
+	case "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "control_instance", "delete_instance", "replace_instance_ip", "confirm_eip_swap", "rollback_eip_swap", "recover_soft_fuse", "save_instance_window", "save_dns_binding", "delete_dns_binding", "sync_dns_bindings", "create_api_key", "delete_api_key", "run_remote_backup", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "start_update", "passkey_register_start", "passkey_register_finish", "create_backup", "restore_backup":
 		return true
 	}
 	return false
@@ -2056,7 +2268,47 @@ func masked(value string) string {
 	return "********"
 }
 func notificationSettings(m map[string]string) map[string]any {
-	return map[string]any{"email_enabled": settingBool(m["notify_email_enabled"], true), "email": m["notify_email"], "host": m["notify_host"], "port": numberString(m["notify_port"], 465), "username": m["notify_username"], "password": masked(m["notify_password"]), "secure": fallback(m["notify_secure"], "ssl"), "daily_enabled": settingBool(m["notify_daily_enabled"], false), "daily_time": fallback(m["notify_daily_time"], "00:00"), "telegram": map[string]any{"enabled": settingBool(m["notify_tg_enabled"], false), "token": masked(m["notify_tg_token"]), "chat_id": m["notify_tg_chat_id"], "proxy_type": fallback(m["notify_tg_proxy_type"], "none"), "proxy_url": m["notify_tg_proxy_url"], "proxy_ip": m["notify_tg_proxy_ip"], "proxy_port": m["notify_tg_proxy_port"], "proxy_user": m["notify_tg_proxy_user"], "proxy_pass": masked(m["notify_tg_proxy_pass"]), "allowed_user_ids": m["notify_tg_allowed_user_ids"], "confirm_ttl": numberString(m["notify_tg_confirm_ttl"], 60)}, "webhook": map[string]any{"enabled": settingBool(m["notify_wh_enabled"], false), "url": m["notify_wh_url"], "method": fallback(m["notify_wh_method"], "GET"), "request_type": fallback(m["notify_wh_request_type"], "JSON"), "headers": m["notify_wh_headers"], "body": m["notify_wh_body"]}}
+	return map[string]any{
+		"email_enabled": settingBool(m["notify_email_enabled"], true),
+		"email":         m["notify_email"],
+		"host":          m["notify_host"],
+		"port":          numberString(m["notify_port"], 465),
+		"username":      m["notify_username"],
+		"password":      masked(m["notify_password"]),
+		"secure":        fallback(m["notify_secure"], "ssl"),
+		"daily_enabled": settingBool(m["notify_daily_enabled"], false),
+		"daily_time":    fallback(m["notify_daily_time"], "00:00"),
+		"telegram": map[string]any{
+			"enabled":          settingBool(m["notify_tg_enabled"], false),
+			"token":            masked(m["notify_tg_token"]),
+			"chat_id":          m["notify_tg_chat_id"],
+			"proxy_type":       fallback(m["notify_tg_proxy_type"], "none"),
+			"proxy_url":        m["notify_tg_proxy_url"],
+			"proxy_ip":         m["notify_tg_proxy_ip"],
+			"proxy_port":       m["notify_tg_proxy_port"],
+			"proxy_user":       m["notify_tg_proxy_user"],
+			"proxy_pass":       masked(m["notify_tg_proxy_pass"]),
+			"allowed_user_ids": m["notify_tg_allowed_user_ids"],
+			"confirm_ttl":      numberString(m["notify_tg_confirm_ttl"], 60),
+		},
+		"webhook": map[string]any{
+			"enabled":      settingBool(m["notify_wh_enabled"], false),
+			"url":          m["notify_wh_url"],
+			"method":       fallback(m["notify_wh_method"], "GET"),
+			"request_type": fallback(m["notify_wh_request_type"], "JSON"),
+			"headers":      m["notify_wh_headers"],
+			"body":         m["notify_wh_body"],
+		},
+		"bark": map[string]any{
+			"enabled":    settingBool(m["notify_bark_enabled"], false),
+			"server_url": fallback(m["notify_bark_server_url"], "https://api.day.app"),
+			"device_key": masked(m["notify_bark_device_key"]),
+			"group":      m["notify_bark_group"],
+			"sound":      m["notify_bark_sound"],
+			"basic_user": m["notify_bark_basic_user"],
+			"basic_pass": masked(m["notify_bark_basic_pass"]),
+		},
+	}
 }
 
 // settingBool accepts both the current 0/1 representation and values written

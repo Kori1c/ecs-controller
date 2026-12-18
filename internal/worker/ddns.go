@@ -14,23 +14,80 @@ import (
 
 var ddnsSlugPattern = regexp.MustCompile(`[^a-z0-9]+`)
 
+func (w *Worker) ddnsConfig() notify.DNSConfig {
+	open := func(key string) string {
+		plain, err := w.Store.OpenSecret(w.Store.GetSetting(key, ""))
+		if err != nil {
+			return ""
+		}
+		return plain
+	}
+	provider := strings.ToLower(strings.TrimSpace(w.Store.GetSetting("ddns_provider", "cloudflare")))
+	if provider == "" {
+		provider = "cloudflare"
+	}
+	secret := open("ddns_secret")
+	if provider == "cloudflare" {
+		secret = open("ddns_cf_token")
+	}
+	return notify.DNSConfig{
+		Provider: provider,
+		Domain:   normalizeDDNSDomain(w.Store.GetSetting("ddns_domain", "")),
+		AccessID: strings.TrimSpace(w.Store.GetSetting("ddns_access_id", "")),
+		Secret:   strings.TrimSpace(secret),
+		ZoneID:   strings.TrimSpace(w.Store.GetSetting("ddns_cf_zone_id", "")),
+		Proxied:  w.Store.GetSetting("ddns_cf_proxied", "0") == "1",
+	}
+}
+
 func (w *Worker) syncDDNSAccount(ctx context.Context, account app.Account) {
-	if !w.ddnsEnabled() || account.InstanceID == "" || account.CloudPresence == "missing" {
+	if account.InstanceID == "" || account.CloudPresence == "missing" {
+		return
+	}
+	// Never overwrite live DNS records when the instance is stopped or stopping,
+	// or before a valid public IPv4 is assigned.
+	if account.InstanceStatus == "Stopped" || account.InstanceStatus == "Stopping" || account.SoftFuseState == "eip" {
 		return
 	}
 	address := account.PublicIP
 	if account.PublicIPMode == "eip" && account.EIPAddress != "" {
 		address = account.EIPAddress
 	}
-	if address == "" {
+	if err := notify.ValidatePublicIPv4(address); err != nil {
+		return
+	}
+	cfg := w.ddnsConfig()
+	if cfg.Secret == "" || cfg.Domain == "" {
+		return
+	}
+
+	bindings, err := w.Store.ListDNSBindingsByAccount(account.ID)
+	hasExplicit := err == nil && len(bindings) > 0
+	if hasExplicit {
+		for _, binding := range bindings {
+			if !binding.Enabled {
+				continue
+			}
+			bCfg := cfg
+			bCfg.Proxied = binding.Proxied
+			syncErr := notify.SyncARecord(ctx, bCfg, binding.Hostname, address)
+			if syncErr != nil {
+				_ = w.Store.UpdateDNSBindingSync(binding.ID, "", syncErr.Error())
+				w.Store.AddLog("warning", fmt.Sprintf("DNS 绑定同步失败 [%s -> %s]: %v", accountLabel(account), binding.Hostname, syncErr))
+			} else {
+				_ = w.Store.UpdateDNSBindingSync(binding.ID, address, "")
+				w.Store.AddLog("info", fmt.Sprintf("DNS 绑定已同步 [%s] %s -> %s", accountLabel(account), binding.Hostname, address))
+			}
+		}
+	}
+
+	if !w.ddnsEnabled() {
 		return
 	}
 	accounts, _ := w.Store.LoadAccounts(false)
 	name := w.ddnsRecordName(account, accounts)
-	token, _ := w.Store.OpenSecret(w.Store.GetSetting("ddns_cf_token", ""))
-	err := notify.CloudflareUpdateRecord(ctx, token, w.Store.GetSetting("ddns_cf_zone_id", ""), w.Store.GetSetting("ddns_domain", ""), name, address, w.Store.GetSetting("ddns_cf_proxied", "0") == "1")
-	if err != nil {
-		w.Store.AddLog("warning", "Cloudflare DDNS 同步失败: "+err.Error())
+	if err := notify.SyncARecord(ctx, cfg, name, address); err != nil {
+		w.Store.AddLog("warning", fmt.Sprintf("%s DDNS 同步失败: %v", cfg.Provider, err))
 		return
 	}
 	w.Store.AddLog("info", fmt.Sprintf("DDNS 已同步 [%s] %s -> %s", accountLabel(account), name, address))
@@ -40,9 +97,12 @@ func (w *Worker) deleteDDNSAccount(ctx context.Context, account app.Account, bef
 	if !w.ddnsEnabled() || account.InstanceID == "" {
 		return nil
 	}
+	cfg := w.ddnsConfig()
+	if cfg.Provider != "cloudflare" {
+		return nil
+	}
 	name := w.ddnsRecordName(account, before)
-	token, _ := w.Store.OpenSecret(w.Store.GetSetting("ddns_cf_token", ""))
-	if err := notify.CloudflareDeleteRecord(ctx, token, w.Store.GetSetting("ddns_cf_zone_id", ""), w.Store.GetSetting("ddns_domain", ""), name); err != nil {
+	if err := notify.CloudflareDeleteRecord(ctx, cfg.Secret, cfg.ZoneID, cfg.Domain, name); err != nil {
 		w.Store.AddLog("warning", "Cloudflare DDNS 清理失败: "+err.Error())
 		return err
 	}
@@ -63,9 +123,6 @@ func ddnsPayloadAccounts(accounts []app.Account) []map[string]any {
 }
 
 func (w *Worker) syncAllDDNS(ctx context.Context) {
-	if !w.ddnsEnabled() {
-		return
-	}
 	accounts, _ := w.Store.LoadAccounts(false)
 	for _, account := range accounts {
 		w.syncDDNSAccount(ctx, account)
@@ -73,7 +130,29 @@ func (w *Worker) syncAllDDNS(ctx context.Context) {
 }
 
 func (w *Worker) ddnsEnabled() bool {
-	return w.Store.GetSetting("ddns_enabled", "0") == "1" && w.Store.GetSetting("ddns_provider", "cloudflare") == "cloudflare" && w.Store.GetSetting("ddns_domain", "") != ""
+	if w.Store.GetSetting("ddns_enabled", "0") != "1" || normalizeDDNSDomain(w.Store.GetSetting("ddns_domain", "")) == "" {
+		return false
+	}
+	provider := strings.ToLower(strings.TrimSpace(w.Store.GetSetting("ddns_provider", "cloudflare")))
+	switch provider {
+	case "", "cloudflare", "alidns", "dnspod", "huawei":
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *Worker) hasEnabledDNSBindings() bool {
+	bindings, err := w.Store.ListDNSBindings()
+	if err != nil {
+		return false
+	}
+	for _, b := range bindings {
+		if b.Enabled {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Worker) ddnsRecordName(account app.Account, accounts []app.Account) string {

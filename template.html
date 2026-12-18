@@ -321,6 +321,11 @@
                                                         <span class="inst-name-cell__sub" :title="inst.instanceId">
                                                             {{ inst.instanceId }} · {{ inst.accountLabel }}
                                                         </span>
+                                                        <div v-if="inst.softFuseState || inst.runWindow?.enabled || inst.pendingEipSwap" class="inst-feature-badges">
+                                                            <span v-if="inst.softFuseState" class="inst-feature-badge inst-feature-badge--fuse">已软熔断 ({{ inst.softFuseState === 'eip' ? 'EIP' : '安全组' }})</span>
+                                                            <span v-if="inst.runWindow?.enabled" class="inst-feature-badge inst-feature-badge--window">时间窗 {{ inst.runWindow.dailyStart && inst.runWindow.dailyEnd ? `${inst.runWindow.dailyStart}-${inst.runWindow.dailyEnd}` : inst.runWindow.monthDays }}</span>
+                                                            <span v-if="inst.pendingEipSwap" class="inst-feature-badge inst-feature-badge--swap">待确认旧 IP ({{ inst.pendingEipSwap.oldIp }})</span>
+                                                        </div>
                                                     </div>
                                                 </td>
                                                 <td>
@@ -359,9 +364,13 @@
                                                         释放中
                                                     </div>
                                                     <div v-else class="inst-row-actions">
+                                                        <button v-if="inst.softFuseState" type="button" @click="recoverInstanceSoftFuse(inst.id)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(inst.id)">解除熔断</button>
+                                                        <button v-if="inst.pendingEipSwap" type="button" @click="confirmEipSwapAction(inst)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(inst.id)">确认释放旧 IP</button>
+                                                        <button v-if="inst.pendingEipSwap" type="button" @click="rollbackEipSwapAction(inst)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(inst.id)">回退旧 IP</button>
                                                         <button v-if="inst.instanceStatus === 'Stopped' || inst.instanceStatus === 'Unknown'" @click="controlInstance(inst.id, 'start')" class="link-btn link-btn--success" :disabled="isRefreshingInstance(inst.id)">开机</button>
                                                         <button v-if="inst.instanceStatus === 'Running'" @click="controlInstance(inst.id, 'stop')" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(inst.id)">停机</button>
-                                                        <button v-if="canReplaceIp(inst)" @click="replaceInstanceIp(inst.id)" class="link-btn" :disabled="isRefreshingInstance(inst.id)">换 IP</button>
+                                                        <button v-if="canReplaceIp(inst)" @click="openEipSwapModal(inst)" class="link-btn" :disabled="isRefreshingInstance(inst.id)">换 IP</button>
+                                                        <button type="button" @click="openWindowModal(inst)" class="link-btn">时间窗</button>
                                                         <button type="button" @click="openTrafficHistory(inst)" class="link-btn">趋势</button>
                                                         <button type="button" @click="refreshInstanceCard(inst.id)" class="link-btn" :disabled="isRefreshingInstance(inst.id)">{{ isRefreshingInstance(inst.id) ? '刷新中' : '刷新' }}</button>
                                                         <button @click="deleteInstance(inst.id)" class="link-btn link-btn--danger" :disabled="isRefreshingInstance(inst.id)">释放</button>
@@ -388,6 +397,9 @@
                                             <span class="inst-card__spec-chip">{{ getRegionName(item.regionId) }}</span>
                                             <span class="inst-card__spec-chip">{{ formatInstanceSpec(item) }}</span>
                                             <span class="inst-card__spec-chip">{{ formatPublicBandwidth(item) }}</span>
+                                            <span v-if="item.softFuseState" class="inst-feature-badge inst-feature-badge--fuse">已软熔断</span>
+                                            <span v-if="item.runWindow?.enabled" class="inst-feature-badge inst-feature-badge--window">时间窗</span>
+                                            <span v-if="item.pendingEipSwap" class="inst-feature-badge inst-feature-badge--swap">待确认旧 IP</span>
                                         </div>
                                         <div class="inst-card__row">
                                             <span class="text-[var(--muted)]">公网 IP</span>
@@ -407,12 +419,16 @@
                                             </div>
                                         </div>
                                         <div class="inst-card__foot">
-                                            <div class="flex gap-1.5">
+                                            <div class="flex flex-wrap gap-1.5">
+                                                <button v-if="item.softFuseState" type="button" @click="recoverInstanceSoftFuse(item.id)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">解除熔断</button>
+                                                <button v-if="item.pendingEipSwap" type="button" @click="confirmEipSwapAction(item)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">确认释放旧 IP</button>
+                                                <button v-if="item.pendingEipSwap" type="button" @click="rollbackEipSwapAction(item)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">回退旧 IP</button>
                                                 <button v-if="item.instanceStatus === 'Stopped' || item.instanceStatus === 'Unknown'" @click="controlInstance(item.id, 'start')" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">开机</button>
                                                 <button v-if="item.instanceStatus === 'Running'" @click="controlInstance(item.id, 'stop')" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">停机</button>
-                                                <button v-if="canReplaceIp(item)" @click="replaceInstanceIp(item.id)" class="link-btn" :disabled="isRefreshingInstance(item.id)">换 IP</button>
+                                                <button v-if="canReplaceIp(item)" @click="openEipSwapModal(item)" class="link-btn" :disabled="isRefreshingInstance(item.id)">换 IP</button>
                                             </div>
-                                            <div class="flex gap-1.5">
+                                            <div class="flex flex-wrap gap-1.5">
+                                                <button type="button" @click="openWindowModal(item)" class="link-btn">时间窗</button>
                                                 <button type="button" @click="openTrafficHistory(item)" class="link-btn">趋势</button>
                                                 <button @click="deleteInstance(item.id)" class="link-btn link-btn--danger" :disabled="isRefreshingInstance(item.id)">释放</button>
                                             </div>
@@ -442,6 +458,9 @@
                                         <span class="inst-card__spec-chip">{{ formatInstanceSpec(item) }}</span>
                                         <span class="inst-card__spec-chip">{{ formatPublicBandwidth(item) }}</span>
                                         <span v-if="item.osName" class="inst-card__spec-chip truncate" :title="item.osName">{{ item.osName }}</span>
+                                        <span v-if="item.softFuseState" class="inst-feature-badge inst-feature-badge--fuse">已软熔断 ({{ item.softFuseState === 'eip' ? 'EIP' : '安全组' }})</span>
+                                        <span v-if="item.runWindow?.enabled" class="inst-feature-badge inst-feature-badge--window">时间窗</span>
+                                        <span v-if="item.pendingEipSwap" class="inst-feature-badge inst-feature-badge--swap">待确认旧 IP</span>
                                     </div>
 
                                     <div class="inst-card__row">
@@ -470,11 +489,15 @@
                                         </div>
                                         <template v-else>
                                             <div class="flex flex-wrap gap-1.5">
+                                                <button v-if="item.softFuseState" type="button" @click="recoverInstanceSoftFuse(item.id)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">解除熔断</button>
+                                                <button v-if="item.pendingEipSwap" type="button" @click="confirmEipSwapAction(item)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">确认释放旧 IP</button>
+                                                <button v-if="item.pendingEipSwap" type="button" @click="rollbackEipSwapAction(item)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">回退旧 IP</button>
                                                 <button v-if="item.instanceStatus === 'Stopped' || item.instanceStatus === 'Unknown'" @click="controlInstance(item.id, 'start')" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">开机</button>
                                                 <button v-if="item.instanceStatus === 'Running'" @click="controlInstance(item.id, 'stop')" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">停机</button>
-                                                <button v-if="canReplaceIp(item)" @click="replaceInstanceIp(item.id)" class="link-btn" :disabled="isRefreshingInstance(item.id)">换 IP</button>
+                                                <button v-if="canReplaceIp(item)" @click="openEipSwapModal(item)" class="link-btn" :disabled="isRefreshingInstance(item.id)">换 IP</button>
                                             </div>
                                             <div class="flex flex-wrap gap-1.5">
+                                                <button type="button" @click="openWindowModal(item)" class="link-btn">时间窗</button>
                                                 <button type="button" @click="openTrafficHistory(item)" class="link-btn">趋势</button>
                                                 <button type="button" @click="refreshInstanceCard(item.id)" class="link-btn" :disabled="isRefreshingInstance(item.id)">{{ isRefreshingInstance(item.id) ? '刷新中' : '刷新' }}</button>
                                                 <button @click="deleteInstance(item.id)" class="link-btn link-btn--danger" :disabled="isRefreshingInstance(item.id)">释放</button>
@@ -679,17 +702,33 @@
                                             <label class="field-label">阈值动作</label>
                                             <app-select v-model="config.threshold_action" class="glass-select" :options="[
                                                 { value: 'stop_and_notify', label: '自动关机并告警' },
+                                                { value: 'soft_fuse_eip', label: '不断电软熔断（解绑 EIP）' },
+                                                { value: 'soft_fuse_sg', label: '不断电软熔断（阻断安全组）' },
                                                 { value: 'notify_only', label: '仅发送告警' }
+                                            ]" ></app-select>
+                                            <p v-if="config.threshold_action === 'soft_fuse_eip' || config.threshold_action === 'soft_fuse_sg'" class="settings-warning">
+                                                软熔断会切断公网出站流量但实例保持运行，ECS 计算费用仍会继续产生。可在实例列表手动或月初自动恢复。
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <div class="two-col-grid">
+                                        <div class="settings-field">
+                                            <label for="traffic-warnings">多级流量预警 (%)</label>
+                                            <input id="traffic-warnings" v-model.trim="config.traffic_warnings" class="glass-input" placeholder="例如 50,75,85">
+                                            <p class="settings-hint">升序整数（最多 5 档，须低于保护阈值），每档每月按账号组仅提醒一次。</p>
+                                        </div>
+                                        <div class="settings-field">
+                                            <label class="field-label">停机模式</label>
+                                            <app-select v-model="config.shutdown_mode" class="glass-select" :options="[
+                                                { value: 'KeepCharging', label: '普通停机' },
+                                                { value: 'StopCharging', label: '节省停机（不支持时自动降级）' }
                                             ]" ></app-select>
                                         </div>
                                     </div>
-                                    <div class="settings-field">
-                                        <label class="field-label">停机模式</label>
-                                        <app-select v-model="config.shutdown_mode" class="glass-select" :options="[
-                                            { value: 'KeepCharging', label: '普通停机' },
-                                            { value: 'StopCharging', label: '节省停机' }
-                                        ]" ></app-select>
-                                    </div>
+                                    <label class="settings-toggle">
+                                        <span><span>高水位二次采样复核</span><span class="settings-hint">CMS 单点飙高时等待下次轮询复核确认后再执行关机或软熔断，减少误触发（CDT 账单口径仍立即生效）。</span></span>
+                                        <span class="switch-control"><input type="checkbox" v-model="config.high_sample_confirm"><span class="switch-slider"></span></span>
+                                    </label>
                                 </div>
                             </section>
 
@@ -793,6 +832,30 @@
                                         </label>
                                         <p v-if="passkeyCount === 0" class="settings-warning">请先注册至少一个 Passkey，才能关闭密码登录。</p>
                                     </div>
+                                    <div class="settings-subsection">
+                                        <h4>只读 API Key 与小组件接口</h4>
+                                        <p class="settings-hint">生成只读凭据，用于桌面小组件或第三方监控轮询 <code>/api/v1/widget/summary</code>（需在请求头携带 <code>X-API-Key</code> 或 <code>Authorization: Bearer</code>）。</p>
+                                        <div class="two-col-grid" style="margin-top: 10px;">
+                                            <input v-model.trim="newApiKeyName" class="glass-input" maxlength="40" placeholder="Key 备注，例如：iOS 小组件">
+                                            <button type="button" @click="createNewApiKey" class="ghost-button" :disabled="apiKeyBusy || !newApiKeyName">{{ apiKeyBusy ? '生成中...' : '生成只读 Key' }}</button>
+                                        </div>
+                                        <div v-if="createdApiKeyToken" class="api-key-reveal">
+                                            <div>
+                                                <strong>请立即保存（仅展示一次）：</strong>
+                                                <code>{{ createdApiKeyToken }}</code>
+                                            </div>
+                                            <button type="button" @click="copyCredential(createdApiKeyToken)" class="solid-button compact-button">复制 Key</button>
+                                        </div>
+                                        <div v-if="apiKeys.length > 0" class="api-key-list">
+                                            <div v-for="k in apiKeys" :key="'apikey-' + k.id" class="api-key-item">
+                                                <div>
+                                                    <div class="font-semibold text-sm">{{ k.name }}</div>
+                                                    <div class="text-xs text-[var(--muted)] font-mono">{{ k.keyPrefix }} · {{ k.lastUsedAt ? '最近调用 ' + new Date(k.lastUsedAt * 1000).toLocaleString() : '尚未使用' }}</div>
+                                                </div>
+                                                <button type="button" @click="revokeApiKey(k.id)" class="danger-button compact-button">吊销</button>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
                             </section>
 
@@ -816,6 +879,71 @@
                                         <button @click="restoreBackup" class="danger-button" :disabled="backupBusy || !backupFile">恢复备份</button>
                                     </div>
                                     <p class="settings-warning">恢复会覆盖当前账号和设置，清除当前登录会话，并要求使用备份中的管理员凭据重新登录。</p>
+                                    <div class="settings-subsection">
+                                        <h4>定时异地备份（WebDAV / S3）</h4>
+                                        <label class="settings-toggle">
+                                            <span><span>启用定时远程备份</span><span class="settings-hint">按周期将 Argon2id 加密 `.ecsbkp` 文件推送到远端对象存储或网盘，并按保留份数自动清理旧备份。</span></span>
+                                            <span class="switch-control"><input type="checkbox" v-model="config.RemoteBackup.enabled"><span class="switch-slider"></span></span>
+                                        </label>
+                                        <div class="two-col-grid" style="margin-top: 12px;">
+                                            <div class="settings-field">
+                                                <label class="field-label">存储协议</label>
+                                                <app-select v-model="config.RemoteBackup.type" class="glass-select" :options="[
+                                                    { value: 'webdav', label: 'WebDAV' },
+                                                    { value: 's3', label: 'S3 兼容存储 (R2 / MinIO / OSS)' }
+                                                ]" ></app-select>
+                                            </div>
+                                            <div class="settings-field">
+                                                <label class="field-label">备份周期（小时）</label>
+                                                <app-select v-model.number="config.RemoteBackup.interval_hours" class="glass-select" :options="[
+                                                    { value: 6, label: '每 6 小时' },
+                                                    { value: 12, label: '每 12 小时' },
+                                                    { value: 24, label: '每 24 小时' },
+                                                    { value: 72, label: '每 3 天' },
+                                                    { value: 168, label: '每周' }
+                                                ]" ></app-select>
+                                            </div>
+                                        </div>
+                                        <div class="two-col-grid" style="margin-top: 12px;">
+                                            <div class="settings-field">
+                                                <label>远程加密密码（至少 8 位）</label>
+                                                <input v-model="config.RemoteBackup.password" type="password" autocomplete="new-password" class="glass-input" placeholder="******** 表示已保存">
+                                            </div>
+                                            <div class="settings-field">
+                                                <label>最多保留份数</label>
+                                                <input v-model.number="config.RemoteBackup.retain" type="number" min="1" max="100" class="glass-input" placeholder="7">
+                                            </div>
+                                        </div>
+                                        <div v-if="config.RemoteBackup.type === 'webdav'" class="space-y-3" style="margin-top: 12px;">
+                                            <input v-model.trim="config.RemoteBackup.webdav_url" class="glass-input" placeholder="WebDAV 目录 URL，例如 https://dav.example.com/dav">
+                                            <div class="two-col-grid">
+                                                <input v-model.trim="config.RemoteBackup.webdav_user" class="glass-input" placeholder="WebDAV 用户名">
+                                                <input v-model="config.RemoteBackup.webdav_pass" type="password" autocomplete="new-password" class="glass-input" placeholder="WebDAV 密码">
+                                            </div>
+                                            <input v-model.trim="config.RemoteBackup.s3_prefix" class="glass-input" placeholder="远端目录前缀（可选），例如 ecs-backups">
+                                        </div>
+                                        <div v-else class="space-y-3" style="margin-top: 12px;">
+                                            <input v-model.trim="config.RemoteBackup.s3_endpoint" class="glass-input" placeholder="S3 Endpoint，例如 https://xxx.r2.cloudflarestorage.com">
+                                            <div class="two-col-grid">
+                                                <input v-model.trim="config.RemoteBackup.s3_bucket" class="glass-input" placeholder="Bucket 名称">
+                                                <input v-model.trim="config.RemoteBackup.s3_region" class="glass-input" placeholder="Region，例如 auto 或 us-east-1">
+                                            </div>
+                                            <div class="two-col-grid">
+                                                <input v-model.trim="config.RemoteBackup.s3_access_key" class="glass-input" placeholder="Access Key ID">
+                                                <input v-model="config.RemoteBackup.s3_secret_key" type="password" autocomplete="new-password" class="glass-input" placeholder="Secret Access Key">
+                                            </div>
+                                            <input v-model.trim="config.RemoteBackup.s3_prefix" class="glass-input" placeholder="对象路径前缀（可选），例如 ecs-backups">
+                                        </div>
+                                        <div class="settings-backup-actions" style="margin-top: 12px; align-items: center;">
+                                            <button type="button" @click="runRemoteBackupNow" class="ghost-button" :disabled="runningRemoteBackup">{{ runningRemoteBackup ? '上传中...' : '立即执行一次远程备份' }}</button>
+                                            <span v-if="config.RemoteBackup.last_at" class="text-xs text-[var(--muted)]">
+                                                最近：{{ new Date(config.RemoteBackup.last_at * 1000).toLocaleString() }} ·
+                                                <strong :class="config.RemoteBackup.last_status === 'ok' ? 'text-[var(--success-text)]' : 'text-[var(--danger-text)]'">
+                                                    {{ config.RemoteBackup.last_status === 'ok' ? '成功' : ('失败: ' + (config.RemoteBackup.last_error || '未知错误')) }}
+                                                </strong>
+                                            </span>
+                                        </div>
+                                    </div>
                                 </div>
                             </section>
 
@@ -925,52 +1053,102 @@
                                     <p class="subtle-label">DDNS</p>
                                     <h3 class="mt-1 text-lg font-bold">动态域名解析</h3>
                                     <p class="mt-2 text-sm leading-6 text-[var(--muted)]">
-                                        默认使用 Cloudflare。系统会在 ECS 创建、实例启动后和手动同步时，把公网 IP 写入 A 记录。
+                                        支持 Cloudflare、阿里云 DNS、DNSPod 与华为云 DNS。实例在启动、换 IP 与定期对账时自动同步 A 记录；停机或未联网期间保持原有效解析，绝不写空。
                                     </p>
                                 </div>
                                 <div class="mt-5 space-y-3">
                                     <label class="switch-row switch-row-card flex items-center justify-between rounded-[18px] px-4 py-3 text-sm">
-                                        <span>启用 DDNS</span>
+                                        <span>启用自动 DDNS</span>
                                         <span class="switch-control">
                                             <input type="checkbox" v-model="config.Ddns.enabled">
                                             <span class="switch-slider"></span>
                                         </span>
                                     </label>
-                                    <input type="hidden" v-model="config.Ddns.provider">
-                                    <div class="ddns-provider-card">
-                                        <div class="ddns-provider-card__badge" aria-hidden="true">CF</div>
-                                        <div>
-                                            <div class="ddns-provider-card__title">
-                                                <span>Cloudflare</span>
-                                                <span class="ddns-provider-card__tag">当前提供商</span>
-                                            </div>
-                                            <div class="ddns-provider-card__hint">当前支持 Cloudflare，后续可扩展其他 DNS 服务商。</div>
-                                        </div>
-                                    </div>
-                                    <div>
-                                        <label class="mb-2 block text-sm font-semibold text-[var(--muted)]">Cloudflare API Token</label>
-                                        <input v-model="config.Ddns.cloudflare.token" type="password" class="glass-input" placeholder="需要 Zone DNS Edit 权限">
-                                    </div>
                                     <div class="two-col-grid">
+                                        <div>
+                                            <label class="mb-2 block text-sm font-semibold text-[var(--muted)]">DNS 服务商</label>
+                                            <app-select v-model="config.Ddns.provider" class="glass-select" :options="[
+                                                { value: 'cloudflare', label: 'Cloudflare' },
+                                                { value: 'alidns', label: '阿里云 DNS (AliDNS)' },
+                                                { value: 'dnspod', label: '腾讯云 DNSPod' },
+                                                { value: 'huawei', label: '华为云 DNS' }
+                                            ]" ></app-select>
+                                        </div>
                                         <div>
                                             <label class="mb-2 block text-sm font-semibold text-[var(--muted)]">根域名</label>
                                             <input v-model="config.Ddns.domain" class="glass-input" placeholder="例如 example.com">
                                         </div>
+                                    </div>
+                                    <template v-if="config.Ddns.provider === 'cloudflare'">
+                                        <div class="two-col-grid">
+                                            <div>
+                                                <label class="mb-2 block text-sm font-semibold text-[var(--muted)]">Cloudflare API Token</label>
+                                                <input v-model="config.Ddns.cloudflare.token" type="password" class="glass-input" placeholder="需要 Zone DNS Edit 权限">
+                                            </div>
+                                            <div>
+                                                <label class="mb-2 block text-sm font-semibold text-[var(--muted)]">Zone ID（可选）</label>
+                                                <input v-model="config.Ddns.cloudflare.zone_id" class="glass-input" placeholder="留空时自动查询">
+                                            </div>
+                                        </div>
+                                        <label class="switch-row switch-row-card flex items-center justify-between rounded-[18px] px-4 py-3 text-sm">
+                                            <span>开启 Cloudflare 代理</span>
+                                            <span class="switch-control">
+                                                <input type="checkbox" v-model="config.Ddns.cloudflare.proxied">
+                                                <span class="switch-slider"></span>
+                                            </span>
+                                        </label>
+                                    </template>
+                                    <div v-else class="two-col-grid">
                                         <div>
-                                            <label class="mb-2 block text-sm font-semibold text-[var(--muted)]">Zone ID（可选）</label>
-                                            <input v-model="config.Ddns.cloudflare.zone_id" class="glass-input" placeholder="留空时自动查询">
+                                            <label class="mb-2 block text-sm font-semibold text-[var(--muted)]">{{ config.Ddns.provider === 'dnspod' ? 'SecretId' : 'AccessKey ID (AK)' }}</label>
+                                            <input v-model="config.Ddns.access_id" class="glass-input" placeholder="API 访问标识">
+                                        </div>
+                                        <div>
+                                            <label class="mb-2 block text-sm font-semibold text-[var(--muted)]">{{ config.Ddns.provider === 'dnspod' ? 'SecretKey' : 'AccessKey Secret (SK)' }}</label>
+                                            <input v-model="config.Ddns.secret" type="password" autocomplete="new-password" class="glass-input" placeholder="******** 表示已保存">
                                         </div>
                                     </div>
-                                    <label class="switch-row switch-row-card flex items-center justify-between rounded-[18px] px-4 py-3 text-sm">
-                                        <span>开启 Cloudflare 代理</span>
-                                        <span class="switch-control">
-                                            <input type="checkbox" v-model="config.Ddns.cloudflare.proxied">
-                                            <span class="switch-slider"></span>
-                                        </span>
-                                    </label>
                                     <p class="text-xs leading-6 text-[var(--muted)]">
-                                        必填：API Token 和根域名。Zone ID 可不填，系统会根据根域名自动查询。命名规则：单机器使用“账号备注.根域名”；同账号多机器使用“账号备注-实例备注或实例短 ID.根域名”。
+                                        自动命名规则：单机器使用“账号备注.根域名”；同账号多机器使用“账号备注-实例备注或实例短 ID.根域名”。若下方配置了显式域名绑定，也会一并同步。
                                     </p>
+
+                                    <div class="settings-subsection">
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <h4>显式域名绑定（支持根域名 @ 与多子域名）</h4>
+                                            <button type="button" @click="syncAllDnsBindingsNow" class="ghost-button compact-button" :disabled="syncingDnsBindings">{{ syncingDnsBindings ? '同步中...' : '立即同步全部绑定' }}</button>
+                                        </div>
+                                        <div class="two-col-grid" style="margin-top: 10px;">
+                                            <select v-model.number="dnsBindingDraft.accountId" class="glass-input">
+                                                <option :value="0" disabled>选择绑定实例</option>
+                                                <option v-for="inst in statusInstances" :key="'dns-inst-' + inst.id" :value="inst.id">
+                                                    {{ inst.remark || inst.instanceName || inst.instanceId }} ({{ getRegionName(inst.regionId) }})
+                                                </option>
+                                            </select>
+                                            <input v-model.trim="dnsBindingDraft.hostname" class="glass-input" placeholder="主机记录，如 @、hk 或 hk.example.com">
+                                        </div>
+                                        <div class="flex flex-wrap items-center justify-between gap-3" style="margin-top: 8px;">
+                                            <label v-if="config.Ddns.provider === 'cloudflare'" class="flex items-center gap-2 text-xs text-[var(--muted)]">
+                                                <input type="checkbox" v-model="dnsBindingDraft.proxied">
+                                                <span>Cloudflare 代理 (橙云)</span>
+                                            </label>
+                                            <span v-else class="text-xs text-[var(--muted)]">将写入 A 记录</span>
+                                            <button type="button" @click="addDnsBinding" class="solid-button compact-button" :disabled="savingDnsBinding || !dnsBindingDraft.accountId || !dnsBindingDraft.hostname">{{ savingDnsBinding ? '添加中...' : '添加绑定' }}</button>
+                                        </div>
+                                        <div v-if="dnsBindings.length > 0" class="dns-binding-list">
+                                            <div v-for="b in dnsBindings" :key="'dns-bind-' + b.id" class="dns-binding-item">
+                                                <div class="min-w-0">
+                                                    <div class="font-semibold text-sm truncate">{{ b.hostname }}</div>
+                                                    <div class="text-xs text-[var(--muted)]">
+                                                        实例 #{{ b.accountId }} ·
+                                                        <span v-if="b.lastError" class="text-[var(--danger-text)]">{{ b.lastError }}</span>
+                                                        <span v-else-if="b.lastIp">已同步 <span class="privacy-sensitive">{{ b.lastIp }}</span></span>
+                                                        <span v-else>待同步</span>
+                                                    </div>
+                                                </div>
+                                                <button type="button" @click="removeDnsBinding(b.id)" class="danger-button compact-button">删除</button>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
 
@@ -978,6 +1156,7 @@
                                 <div class="tab-pill-group">
                                     <button @click="currentNotifyTab = 'telegram'" class="ghost-button" :class="{ 'text-dark-button': currentNotifyTab === 'telegram' }">Telegram</button>
                                     <button @click="currentNotifyTab = 'email'" class="ghost-button" :class="{ 'text-dark-button': currentNotifyTab === 'email' }">邮件</button>
+                                    <button @click="currentNotifyTab = 'bark'" class="ghost-button" :class="{ 'text-dark-button': currentNotifyTab === 'bark' }">Bark</button>
                                     <button @click="currentNotifyTab = 'webhook'" class="ghost-button" :class="{ 'text-dark-button': currentNotifyTab === 'webhook' }">接口回调</button>
                                 </div>
 
@@ -1037,7 +1216,7 @@
 	                                    </label>
 	                                    <input v-model="config.Notification.telegram.token" type="password" autocomplete="new-password" class="glass-input" placeholder="Bot Token">
                                         <p class="settings-hint">星号表示已有 Token；保持星号可保留，删空后保存会清除已存 Token。</p>
-	                                    <input v-model="config.Notification.telegram.chat_id" class="glass-input" placeholder="User ID">
+	                                    <input v-model="config.Notification.telegram.chat_id" class="glass-input" placeholder="User ID / 群组 ID（多个可用逗号分隔）">
 	                                    <app-select
                                         v-model="config.Notification.telegram.proxy_type"
                                         class="glass-select"
@@ -1055,6 +1234,27 @@
                                         <input v-model="config.Notification.telegram.proxy_pass" type="password" class="glass-input" placeholder="代理密码">
                                     </div>
 	                                    <button @click="sendTestTelegram" class="solid-button" :disabled="testingTelegram">{{ testingTelegram ? '发送中...' : '测试 Telegram' }}</button>
+                                </div>
+
+                                <div v-if="currentNotifyTab === 'bark'" class="mt-5 space-y-3">
+                                    <label class="switch-row switch-row-card flex items-center justify-between rounded-[18px] px-4 py-3 text-sm">
+                                        <span>启用 Bark 推送（iOS）</span>
+                                        <span class="switch-control">
+                                            <input type="checkbox" v-model="config.Notification.bark.enabled">
+                                            <span class="switch-slider"></span>
+                                        </span>
+                                    </label>
+                                    <input v-model.trim="config.Notification.bark.server_url" class="glass-input" placeholder="Bark 服务端地址，默认 https://api.day.app">
+                                    <input v-model="config.Notification.bark.device_key" type="password" autocomplete="new-password" class="glass-input" placeholder="Bark Device Key（或完整推送 URL）">
+                                    <div class="two-col-grid">
+                                        <input v-model.trim="config.Notification.bark.group" class="glass-input" placeholder="分组名称（可选，如 ECS）">
+                                        <input v-model.trim="config.Notification.bark.sound" class="glass-input" placeholder="提示音（可选，如 bell）">
+                                    </div>
+                                    <div class="two-col-grid">
+                                        <input v-model.trim="config.Notification.bark.basic_user" class="glass-input" placeholder="Basic Auth 账号（可选）">
+                                        <input v-model="config.Notification.bark.basic_pass" type="password" autocomplete="new-password" class="glass-input" placeholder="Basic Auth 密码（可选）">
+                                    </div>
+                                    <button type="button" @click="sendTestBark" class="solid-button" :disabled="testingBark">{{ testingBark ? '发送中...' : '测试 Bark' }}</button>
                                 </div>
 
                                 <div v-if="currentNotifyTab === 'webhook'" class="mt-5 space-y-3">
@@ -1774,6 +1974,80 @@
             </div>
         </div>
 
+        <div v-if="showEipSwapModal && eipSwapTarget" class="account-modal-overlay" @click.self="closeEipSwapModal">
+            <div class="glass-panel account-modal" role="dialog" aria-modal="true" aria-labelledby="eip-swap-title">
+                <div class="section-head">
+                    <div>
+                        <p class="subtle-label">无损更换公网 IP</p>
+                        <h2 id="eip-swap-title" class="section-title">{{ eipSwapTarget.remark || eipSwapTarget.instanceName || eipSwapTarget.instanceId }}</h2>
+                    </div>
+                    <button type="button" @click="closeEipSwapModal" class="ghost-button compact-button">关闭</button>
+                </div>
+                <div v-if="eipSwapInspecting" class="mt-4 text-sm text-[var(--muted)]">正在读取当前 EIP 云端属性与共享带宽包信息...</div>
+                <div v-else class="mt-4 space-y-3">
+                    <div class="summary-block">
+                        <h4>当前 EIP 属性核对（新 EIP 将按原配置申请并保持共享带宽包）</h4>
+                        <div class="summary-list">
+                            <div><span>当前 IP</span><strong class="privacy-sensitive">{{ eipSwapProfile?.ipAddress || eipSwapTarget.publicIp || '-' }}</strong></div>
+                            <div><span>线路类型 (ISP)</span><strong>{{ eipSwapProfile?.isp || 'BGP' }}</strong></div>
+                            <div><span>峰值带宽</span><strong>{{ eipSwapProfile?.bandwidth || eipSwapTarget.internetMaxBandwidthOut || '-' }} Mbps</strong></div>
+                            <div><span>计费方式</span><strong>{{ eipSwapProfile?.internetChargeType || 'PayByTraffic' }}</strong></div>
+                            <div v-if="eipSwapProfile?.bandwidthPackageId"><span>共享带宽包</span><strong>{{ eipSwapProfile.bandwidthPackageId }}</strong></div>
+                            <div v-if="eipSwapProfile?.resourceGroupId"><span>资源组</span><strong>{{ eipSwapProfile.resourceGroupId }}</strong></div>
+                        </div>
+                    </div>
+                    <label class="settings-toggle">
+                        <span><span>先保留旧 EIP（支持一键无损回退）</span><span class="settings-hint">绑定新 EIP 后暂不释放旧 EIP，待您确认连通性后再手动释放或一键回退；保留期间仍按阿里云规格计费。</span></span>
+                        <span class="switch-control"><input type="checkbox" v-model="eipSwapKeepOld"><span class="switch-slider"></span></span>
+                    </label>
+                </div>
+                <div class="top-action-row" style="justify-content: flex-end; margin-top: 20px;">
+                    <button type="button" @click="closeEipSwapModal" class="ghost-button" :disabled="eipSwapExecuting">取消</button>
+                    <button type="button" @click="executeEipSwap" class="solid-button" :disabled="eipSwapInspecting || eipSwapExecuting">
+                        {{ eipSwapExecuting ? '更换中...' : '确认更换公网 IP' }}
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div v-if="showWindowModal && windowDraft" class="account-modal-overlay" @click.self="closeWindowModal">
+            <div class="glass-panel account-modal" role="dialog" aria-modal="true" aria-labelledby="run-window-title">
+                <div class="section-head">
+                    <div>
+                        <p class="subtle-label">单机自动化</p>
+                        <h2 id="run-window-title" class="section-title">运行时间窗 · {{ windowDraft.label }}</h2>
+                    </div>
+                    <button type="button" @click="closeWindowModal" class="ghost-button compact-button">关闭</button>
+                </div>
+                <div class="mt-4 space-y-4">
+                    <label class="settings-toggle">
+                        <span><span>启用单机运行时间窗</span><span class="settings-hint">仅在设定时段与日期交集内开机，窗口外静默停机且不触发保活或异常告警。</span></span>
+                        <span class="switch-control"><input type="checkbox" v-model="windowDraft.enabled"><span class="switch-slider"></span></span>
+                    </label>
+                    <div class="two-col-grid">
+                        <div class="settings-field">
+                            <label>每日开机时间 (HH:MM)</label>
+                            <input v-model.trim="windowDraft.dailyStart" class="glass-input" placeholder="例如 08:00（留空表示全天）">
+                        </div>
+                        <div class="settings-field">
+                            <label>每日停机时间 (HH:MM)</label>
+                            <input v-model.trim="windowDraft.dailyEnd" class="glass-input" placeholder="例如 24:00 或 02:00（支持跨零点）">
+                        </div>
+                    </div>
+                    <div class="settings-field">
+                        <label>每月运行日期（1-31，可选）</label>
+                        <input v-model.trim="windowDraft.monthDays" class="glass-input" placeholder="例如 1-15,20,31（小月自动对齐月末，留空表示每天）">
+                    </div>
+                </div>
+                <div class="top-action-row" style="justify-content: flex-end; margin-top: 20px;">
+                    <button type="button" @click="closeWindowModal" class="ghost-button" :disabled="savingWindowModal">取消</button>
+                    <button type="button" @click="saveWindowModal" class="solid-button" :disabled="savingWindowModal">
+                        {{ savingWindowModal ? '保存中...' : '保存时间窗' }}
+                    </button>
+                </div>
+            </div>
+        </div>
+
         <div v-if="!initialized && !loadingCheckInit && !criticalError" class="setup-overlay">
             <div class="glass-panel setup-card">
                 <div class="auth-brand">
@@ -2197,6 +2471,8 @@
                     admin_password: '',
                     password_login_enabled: true,
                     traffic_threshold: 95,
+                    traffic_warnings: '',
+                    high_sample_confirm: false,
                     shutdown_mode: 'KeepCharging',
                     threshold_action: 'stop_and_notify',
                     keep_alive: false,
@@ -2211,11 +2487,32 @@
                         enabled: false,
                         provider: 'cloudflare',
                         domain: '',
+                        access_id: '',
+                        secret: '',
                         cloudflare: {
                             zone_id: '',
                             token: '',
                             proxied: false
                         }
+                    },
+                    RemoteBackup: {
+                        enabled: false,
+                        type: 'webdav',
+                        interval_hours: 24,
+                        retain: 7,
+                        password: '',
+                        webdav_url: '',
+                        webdav_user: '',
+                        webdav_pass: '',
+                        s3_endpoint: '',
+                        s3_region: 'us-east-1',
+                        s3_bucket: '',
+                        s3_prefix: '',
+                        s3_access_key: '',
+                        s3_secret_key: '',
+                        last_at: 0,
+                        last_status: '',
+                        last_error: ''
                     },
                     Notification: {
                         email_enabled: true,
@@ -2239,6 +2536,15 @@
                             proxy_pass: '',
                             allowed_user_ids: '',
                             confirm_ttl: 60
+                        },
+                        bark: {
+                            enabled: false,
+                            server_url: 'https://api.day.app',
+                            device_key: '',
+                            group: '',
+                            sound: '',
+                            basic_user: '',
+                            basic_pass: ''
                         },
                         webhook: {
                             enabled: false,
@@ -2326,7 +2632,7 @@
                 const restoredSettingsTab = restoredFromAboutMenu
                     ? 'about'
                     : (savedNavigation.settingsTab === 'global' ? 'protection' : savedNavigation.settingsTab);
-                const validNotifyTabs = ['telegram', 'email', 'webhook'];
+                const validNotifyTabs = ['telegram', 'email', 'bark', 'webhook'];
                 const validLogTabs = ['action', 'heartbeat'];
                 const restoredMenu = savedNavigation.menu === 'manage'
                     ? 'status'
@@ -2460,7 +2766,26 @@
                 const statusSyncInterval = ref(600);
                 const sendingEmail = ref(false);
                 const testingTelegram = ref(false);
+                const testingBark = ref(false);
                 const testingWebhook = ref(false);
+                const dnsBindings = ref([]);
+                const dnsBindingDraft = ref({ accountId: 0, hostname: '', proxied: false });
+                const savingDnsBinding = ref(false);
+                const syncingDnsBindings = ref(false);
+                const apiKeys = ref([]);
+                const newApiKeyName = ref('');
+                const apiKeyBusy = ref(false);
+                const createdApiKeyToken = ref('');
+                const runningRemoteBackup = ref(false);
+                const showEipSwapModal = ref(false);
+                const eipSwapTarget = ref(null);
+                const eipSwapProfile = ref(null);
+                const eipSwapInspecting = ref(false);
+                const eipSwapKeepOld = ref(true);
+                const eipSwapExecuting = ref(false);
+                const showWindowModal = ref(false);
+                const windowDraft = ref(null);
+                const savingWindowModal = ref(false);
                 const uploadingLogo = ref(false);
                 const checkingUpdate = ref(false);
                 const startingUpdate = ref(false);
@@ -3271,8 +3596,18 @@
                         ...next.Notification,
                         ...(payload?.Notification || {})
                     };
-                    next.Notification.telegram = payload?.Notification?.telegram || next.Notification.telegram;
-                    next.Notification.webhook = payload?.Notification?.webhook || next.Notification.webhook;
+                    next.Notification.telegram = {
+                        ...next.Notification.telegram,
+                        ...(payload?.Notification?.telegram || {})
+                    };
+                    next.Notification.bark = {
+                        ...next.Notification.bark,
+                        ...(payload?.Notification?.bark || {})
+                    };
+                    next.Notification.webhook = {
+                        ...next.Notification.webhook,
+                        ...(payload?.Notification?.webhook || {})
+                    };
                     next.AppBrand = {
                         ...next.AppBrand,
                         ...(payload?.AppBrand || {})
@@ -3284,6 +3619,10 @@
                             ...next.Ddns.cloudflare,
                             ...(payload?.Ddns?.cloudflare || {})
                         }
+                    };
+                    next.RemoteBackup = {
+                        ...next.RemoteBackup,
+                        ...(payload?.RemoteBackup || {})
                     };
                     next.Accounts = Array.isArray(payload?.Accounts) ? payload.Accounts.map((item) => ({
                         ...createDefaultAccount(),
@@ -3299,6 +3638,8 @@
                         admin_password: source.admin_password || '',
                         password_login_enabled: source.password_login_enabled !== false,
                         traffic_threshold: Number(source.traffic_threshold || 95),
+                        traffic_warnings: source.traffic_warnings || '',
+                        high_sample_confirm: !!source.high_sample_confirm,
                         shutdown_mode: source.shutdown_mode || 'KeepCharging',
                         threshold_action: source.threshold_action || 'stop_and_notify',
                         keep_alive: !!source.keep_alive,
@@ -3307,6 +3648,7 @@
                         enable_billing: !!source.enable_billing,
                         AppBrand: source.AppBrand || {},
                         Ddns: source.Ddns || {},
+                        RemoteBackup: source.RemoteBackup || {},
                         Notification: source.Notification || {}
                     });
                 };
@@ -3891,7 +4233,18 @@
                                 if (isAdmin.value) await fetchAllInstances(false);
                             } else {
                                 const accepted = JSON.parse(savedSettingsSnapshot);
-                                const fields = [['Notification', 'password'], ['Notification', 'telegram', 'token'], ['Notification', 'telegram', 'proxy_pass'], ['Ddns', 'cloudflare', 'token']];
+                                const fields = [
+                                    ['Notification', 'password'],
+                                    ['Notification', 'telegram', 'token'],
+                                    ['Notification', 'telegram', 'proxy_pass'],
+                                    ['Notification', 'bark', 'device_key'],
+                                    ['Notification', 'bark', 'basic_pass'],
+                                    ['Ddns', 'cloudflare', 'token'],
+                                    ['Ddns', 'secret'],
+                                    ['RemoteBackup', 'password'],
+                                    ['RemoteBackup', 'webdav_pass'],
+                                    ['RemoteBackup', 's3_secret_key']
+                                ];
                                 for (const path of fields) {
                                     const leaf = path[path.length - 1];
                                     const oldParent = path.slice(0, -1).reduce((obj, key) => obj?.[key], accepted);
@@ -4139,23 +4492,17 @@
                     }
                 };
 
-                const replaceInstanceIp = async (accountId) => {
-                    const confirmed = await askConfirm('确定更换这台实例的公网 IP 吗？旧 EIP 会被释放且不可恢复，DDNS 会自动同步到新 IP。', {
-                        title: '更换公网 IP',
-                        confirmLabel: '确认更换'
-                    });
-                    if (!confirmed) return;
-
+                const replaceInstanceIp = async (accountId, keepOld = false) => {
                     refreshingInstanceIds.value = [...new Set([...refreshingInstanceIds.value, accountId])];
                     try {
                         const res = await fetch('index.php?action=replace_instance_ip', {
                             method: 'POST',
-                            body: JSON.stringify({ accountId })
+                            body: JSON.stringify({ accountId, keepOld })
                         });
                         const data = await res.json();
                         if (!res.ok || !data.success) {
                             openAlert(data.message || '公网 IP 更换失败', 'error');
-                            return;
+                            return false;
                         }
 
                         const next = data.data || {};
@@ -4165,15 +4512,180 @@
                             eipAllocationId: next.eipAllocationId || '',
                             eipAddress: next.eipAddress || next.publicIp || '',
                             eipManaged: true,
-                            internetMaxBandwidthOut: next.internetMaxBandwidthOut || 0
+                            internetMaxBandwidthOut: next.internetMaxBandwidthOut || 0,
+                            pendingEipSwap: next.pendingEipSwap || null
                         });
-                        openAlert(`公网 IP 已更换为 ${next.publicIp || '-'}`, 'success');
+                        openAlert(data.message || `公网 IP 已更换为 ${next.publicIp || '-'}`, 'success');
                         await reloadInstanceViews({ silent: true });
+                        return true;
                     } catch (error) {
                         console.error('Replace instance IP failed', error);
                         openAlert('公网 IP 更换请求失败', 'error');
+                        return false;
                     } finally {
                         refreshingInstanceIds.value = refreshingInstanceIds.value.filter((itemId) => Number(itemId) !== Number(accountId));
+                    }
+                };
+
+                const openEipSwapModal = async (inst) => {
+                    if (!inst) return;
+                    eipSwapTarget.value = inst;
+                    eipSwapProfile.value = null;
+                    eipSwapKeepOld.value = true;
+                    eipSwapInspecting.value = true;
+                    showEipSwapModal.value = true;
+                    try {
+                        const res = await fetch('index.php?action=inspect_eip', {
+                            method: 'POST',
+                            body: JSON.stringify({ accountId: inst.id })
+                        });
+                        const data = await res.json();
+                        if (res.ok && data.success) {
+                            eipSwapProfile.value = data.profile || null;
+                        }
+                    } catch (error) {
+                        console.error('Inspect EIP failed', error);
+                    } finally {
+                        eipSwapInspecting.value = false;
+                    }
+                };
+
+                const closeEipSwapModal = () => {
+                    if (eipSwapExecuting.value) return;
+                    showEipSwapModal.value = false;
+                    eipSwapTarget.value = null;
+                    eipSwapProfile.value = null;
+                };
+
+                const executeEipSwap = async () => {
+                    if (!eipSwapTarget.value || eipSwapExecuting.value) return;
+                    eipSwapExecuting.value = true;
+                    try {
+                        const ok = await replaceInstanceIp(eipSwapTarget.value.id, eipSwapKeepOld.value);
+                        if (ok) closeEipSwapModal();
+                    } finally {
+                        eipSwapExecuting.value = false;
+                    }
+                };
+
+                const confirmEipSwapAction = async (inst) => {
+                    const confirmed = await askConfirm(`确定旧 IP (${inst?.pendingEipSwap?.oldIp || '-'}) 不再需要并立即释放吗？释放后不可再回退。`, {
+                        title: '确认释放旧 EIP',
+                        confirmLabel: '确认释放'
+                    });
+                    if (!confirmed) return;
+                    refreshingInstanceIds.value = [...new Set([...refreshingInstanceIds.value, inst.id])];
+                    try {
+                        const res = await fetch('index.php?action=confirm_eip_swap', {
+                            method: 'POST',
+                            body: JSON.stringify({ accountId: inst.id, swapId: inst.pendingEipSwap?.id || 0 })
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.success) {
+                            openAlert(data.message || '确认释放失败', 'error');
+                            return;
+                        }
+                        openAlert(data.message || '旧 EIP 已释放', 'success');
+                        await reloadInstanceViews({ silent: true });
+                    } catch (error) {
+                        openAlert('请求失败', 'error');
+                    } finally {
+                        refreshingInstanceIds.value = refreshingInstanceIds.value.filter((itemId) => Number(itemId) !== Number(inst.id));
+                    }
+                };
+
+                const rollbackEipSwapAction = async (inst) => {
+                    const confirmed = await askConfirm(`确定放弃新 IP 并回退绑定原 EIP (${inst?.pendingEipSwap?.oldIp || '-'}) 吗？新 EIP 将被释放，DNS 会自动同步。`, {
+                        title: '无损回退旧 EIP',
+                        confirmLabel: '立即回退'
+                    });
+                    if (!confirmed) return;
+                    refreshingInstanceIds.value = [...new Set([...refreshingInstanceIds.value, inst.id])];
+                    try {
+                        const res = await fetch('index.php?action=rollback_eip_swap', {
+                            method: 'POST',
+                            body: JSON.stringify({ accountId: inst.id, swapId: inst.pendingEipSwap?.id || 0 })
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.success) {
+                            openAlert(data.message || '回退失败', 'error');
+                            return;
+                        }
+                        openAlert(data.message || '已回退至原 EIP', 'success');
+                        await reloadInstanceViews({ silent: true });
+                    } catch (error) {
+                        openAlert('请求失败', 'error');
+                    } finally {
+                        refreshingInstanceIds.value = refreshingInstanceIds.value.filter((itemId) => Number(itemId) !== Number(inst.id));
+                    }
+                };
+
+                const recoverInstanceSoftFuse = async (accountId) => {
+                    const confirmed = await askConfirm('确定手动解除该实例的软熔断并恢复公网出站吗？如果流量仍高于保护阈值，下轮巡检可能再次触发熔断。', {
+                        title: '解除软熔断',
+                        confirmLabel: '确认解除'
+                    });
+                    if (!confirmed) return;
+                    refreshingInstanceIds.value = [...new Set([...refreshingInstanceIds.value, accountId])];
+                    try {
+                        const res = await fetch('index.php?action=recover_soft_fuse', {
+                            method: 'POST',
+                            body: JSON.stringify({ accountId })
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.success) {
+                            openAlert(data.message || '解除软熔断失败', 'error');
+                            return;
+                        }
+                        openAlert(data.message || '软熔断已解除', 'success');
+                        await reloadInstanceViews({ silent: true });
+                    } catch (error) {
+                        openAlert('解除软熔断请求失败', 'error');
+                    } finally {
+                        refreshingInstanceIds.value = refreshingInstanceIds.value.filter((itemId) => Number(itemId) !== Number(accountId));
+                    }
+                };
+
+                const openWindowModal = (inst) => {
+                    if (!inst) return;
+                    const win = inst.runWindow || {};
+                    windowDraft.value = {
+                        accountId: inst.id,
+                        label: inst.remark || inst.instanceName || inst.instanceId,
+                        enabled: !!win.enabled,
+                        dailyStart: win.dailyStart || '',
+                        dailyEnd: win.dailyEnd || '',
+                        monthDays: win.monthDays || ''
+                    };
+                    showWindowModal.value = true;
+                };
+
+                const closeWindowModal = () => {
+                    if (savingWindowModal.value) return;
+                    showWindowModal.value = false;
+                    windowDraft.value = null;
+                };
+
+                const saveWindowModal = async () => {
+                    if (!windowDraft.value || savingWindowModal.value) return;
+                    savingWindowModal.value = true;
+                    try {
+                        const res = await fetch('index.php?action=save_instance_window', {
+                            method: 'POST',
+                            body: JSON.stringify(windowDraft.value)
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.success) {
+                            openAlert(data.message || '保存运行时间窗失败', 'error');
+                            return;
+                        }
+                        patchInstanceLists(windowDraft.value.accountId, { runWindow: data.runWindow });
+                        openAlert('单机运行时间窗已保存', 'success');
+                        closeWindowModal();
+                    } catch (error) {
+                        openAlert('保存请求失败', 'error');
+                    } finally {
+                        savingWindowModal.value = false;
                     }
                 };
 
@@ -4724,6 +5236,158 @@
                     }
                 };
 
+                const sendTestBark = async () => {
+                    testingBark.value = true;
+                    try {
+                        const res = await fetch('index.php?action=send_test_bark', {
+                            method: 'POST',
+                            body: JSON.stringify({ bark: config.value.Notification.bark })
+                        });
+                        const data = await res.json();
+                        openAlert(data.success ? 'Bark 测试消息已发送' : `发送失败：${data.message}`, data.success ? 'success' : 'error');
+                    } catch (error) {
+                        console.error(error);
+                        openAlert('发送请求失败', 'error');
+                    } finally {
+                        testingBark.value = false;
+                    }
+                };
+
+                const fetchDnsBindings = async () => {
+                    if (!isAdmin.value) return;
+                    try {
+                        const res = await fetch('index.php?action=list_dns_bindings');
+                        const data = await res.json();
+                        if (res.ok && data.success) dnsBindings.value = data.data || [];
+                    } catch (error) {
+                        console.error('Load DNS bindings failed', error);
+                    }
+                };
+
+                const addDnsBinding = async () => {
+                    if (savingDnsBinding.value) return;
+                    savingDnsBinding.value = true;
+                    try {
+                        const res = await fetch('index.php?action=save_dns_binding', {
+                            method: 'POST',
+                            body: JSON.stringify(dnsBindingDraft.value)
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.success) {
+                            openAlert(data.message || '添加域名绑定失败', 'error');
+                            return;
+                        }
+                        dnsBindingDraft.value.hostname = '';
+                        await fetchDnsBindings();
+                        openAlert('域名绑定已添加', 'success');
+                    } finally {
+                        savingDnsBinding.value = false;
+                    }
+                };
+
+                const removeDnsBinding = async (id) => {
+                    const res = await fetch('index.php?action=delete_dns_binding', {
+                        method: 'POST',
+                        body: JSON.stringify({ id })
+                    });
+                    const data = await res.json();
+                    if (res.ok && data.success) {
+                        dnsBindings.value = dnsBindings.value.filter((item) => item.id !== id);
+                        openAlert('域名绑定已删除', 'success');
+                    }
+                };
+
+                const syncAllDnsBindingsNow = async () => {
+                    if (syncingDnsBindings.value) return;
+                    syncingDnsBindings.value = true;
+                    try {
+                        const res = await fetch('index.php?action=sync_dns_bindings', {
+                            method: 'POST',
+                            body: JSON.stringify({})
+                        });
+                        const data = await res.json();
+                        await fetchDnsBindings();
+                        openAlert(data.message || (data.success ? 'DNS 绑定已同步' : '同步失败'), data.success ? 'success' : 'error');
+                    } finally {
+                        syncingDnsBindings.value = false;
+                    }
+                };
+
+                const fetchApiKeys = async () => {
+                    if (!isAdmin.value) return;
+                    try {
+                        const res = await fetch('index.php?action=list_api_keys');
+                        const data = await res.json();
+                        if (res.ok && data.success) apiKeys.value = data.data || [];
+                    } catch (error) {
+                        console.error('Load API keys failed', error);
+                    }
+                };
+
+                const createNewApiKey = async () => {
+                    if (apiKeyBusy.value || !newApiKeyName.value) return;
+                    apiKeyBusy.value = true;
+                    try {
+                        const res = await fetch('index.php?action=create_api_key', {
+                            method: 'POST',
+                            body: JSON.stringify({ name: newApiKeyName.value, scope: 'readonly' })
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.success) {
+                            openAlert(data.message || '生成 API Key 失败', 'error');
+                            return;
+                        }
+                        createdApiKeyToken.value = data.token || '';
+                        newApiKeyName.value = '';
+                        await fetchApiKeys();
+                        openAlert('只读 API Key 已生成，请立即复制保存', 'success');
+                    } finally {
+                        apiKeyBusy.value = false;
+                    }
+                };
+
+                const revokeApiKey = async (id) => {
+                    const res = await fetch('index.php?action=delete_api_key', {
+                        method: 'POST',
+                        body: JSON.stringify({ id })
+                    });
+                    const data = await res.json();
+                    if (res.ok && data.success) {
+                        apiKeys.value = apiKeys.value.filter((item) => item.id !== id);
+                        openAlert('API Key 已吊销', 'success');
+                    }
+                };
+
+                const runRemoteBackupNow = async () => {
+                    if (runningRemoteBackup.value) return;
+                    if (settingsDirty.value) {
+                        const saved = await persistConfig('', 'settings');
+                        if (!saved) return;
+                    }
+                    runningRemoteBackup.value = true;
+                    try {
+                        const res = await fetch('index.php?action=run_remote_backup', {
+                            method: 'POST',
+                            body: JSON.stringify({})
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.success) {
+                            config.value.RemoteBackup.last_status = 'error';
+                            config.value.RemoteBackup.last_error = data.message || '远程备份失败';
+                            openAlert(data.message || '远程备份失败', 'error');
+                            return;
+                        }
+                        config.value.RemoteBackup.last_at = data.lastAt || Math.floor(Date.now() / 1000);
+                        config.value.RemoteBackup.last_status = 'ok';
+                        config.value.RemoteBackup.last_error = '';
+                        openAlert(data.message || '远程备份已上传', 'success');
+                    } catch (error) {
+                        openAlert('远程备份请求失败', 'error');
+                    } finally {
+                        runningRemoteBackup.value = false;
+                    }
+                };
+
                 const passkeyBase64urlToBuffer = (value) => {
                     const normalized = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
                     const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
@@ -5062,6 +5726,12 @@
                     } else if (!updatePending) {
                         stopUpdatePolling();
                     }
+                    if (menu === 'settings' && currentSettingsTab.value === 'ddns' && isAdmin.value) {
+                        void fetchDnsBindings();
+                    }
+                    if (menu === 'settings' && currentSettingsTab.value === 'security' && isAdmin.value) {
+                        void fetchApiKeys();
+                    }
                 };
 
                 watch(currentMenu, syncCurrentMenu);
@@ -5070,6 +5740,12 @@
                         await checkForUpdates({ silent: true });
                     } else if (!updatePending) {
                         stopUpdatePolling();
+                    }
+                    if (currentMenu.value === 'settings' && tab === 'ddns' && isAdmin.value) {
+                        void fetchDnsBindings();
+                    }
+                    if (currentMenu.value === 'settings' && tab === 'security' && isAdmin.value) {
+                        void fetchApiKeys();
                     }
                 });
                 watch(heroHistoryAccountId, (nextId) => {
@@ -5314,7 +5990,26 @@
                     statusInstances,
                     systemLogs,
                     testingTelegram,
+                    testingBark,
                     testingWebhook,
+                    dnsBindings,
+                    dnsBindingDraft,
+                    savingDnsBinding,
+                    syncingDnsBindings,
+                    apiKeys,
+                    newApiKeyName,
+                    apiKeyBusy,
+                    createdApiKeyToken,
+                    runningRemoteBackup,
+                    showEipSwapModal,
+                    eipSwapTarget,
+                    eipSwapProfile,
+                    eipSwapInspecting,
+                    eipSwapKeepOld,
+                    eipSwapExecuting,
+                    showWindowModal,
+                    windowDraft,
+                    savingWindowModal,
                     uploadingLogo,
                     checkingUpdate,
                     startingUpdate,
@@ -5385,7 +6080,25 @@
                     clearLogo,
                     sendTestEmail,
                     sendTestTelegram,
+                    sendTestBark,
                     sendTestWebhook,
+                    fetchDnsBindings,
+                    addDnsBinding,
+                    removeDnsBinding,
+                    syncAllDnsBindingsNow,
+                    fetchApiKeys,
+                    createNewApiKey,
+                    revokeApiKey,
+                    runRemoteBackupNow,
+                    openEipSwapModal,
+                    closeEipSwapModal,
+                    executeEipSwap,
+                    confirmEipSwapAction,
+                    rollbackEipSwapAction,
+                    recoverInstanceSoftFuse,
+                    openWindowModal,
+                    closeWindowModal,
+                    saveWindowModal,
                     fetchLogs,
                     clearLogs,
                     checkForUpdates,

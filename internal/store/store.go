@@ -189,6 +189,9 @@ func (s *Store) migrate() error {
 		`CREATE TABLE IF NOT EXISTS telegram_action_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE NOT NULL, user_id TEXT NOT NULL, chat_id TEXT NOT NULL, action TEXT NOT NULL, account_id INTEGER NOT NULL, payload TEXT DEFAULT '', expires_at INTEGER NOT NULL, used_at INTEGER DEFAULT 0, created_at INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS passkey_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, credential_id TEXT UNIQUE NOT NULL, credential_data TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER DEFAULT 0)`,
 		`CREATE TABLE IF NOT EXISTS passkey_challenges (id TEXT PRIMARY KEY, kind TEXT NOT NULL, session_id TEXT DEFAULT '', session_data TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS eip_swaps (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, instance_id TEXT NOT NULL, region_id TEXT NOT NULL, old_allocation_id TEXT NOT NULL, old_ip TEXT DEFAULT '', new_allocation_id TEXT NOT NULL, new_ip TEXT DEFAULT '', bandwidth_package_id TEXT DEFAULT '', profile_json TEXT DEFAULT '', status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS dns_bindings (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, hostname TEXT NOT NULL, record_type TEXT DEFAULT 'A', proxied INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, last_ip TEXT DEFAULT '', last_synced_at INTEGER DEFAULT 0, last_error TEXT DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, key_prefix TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL, scope TEXT NOT NULL DEFAULT 'readonly', last_used_at INTEGER DEFAULT 0, created_at INTEGER NOT NULL)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.DB.Exec(statement); err != nil {
@@ -232,6 +235,8 @@ func (s *Store) migrate() error {
 		{"accounts", "auto_start_blocked", "INTEGER DEFAULT 0"}, {"accounts", "schedule_last_start_date", "TEXT DEFAULT ''"}, {"accounts", "schedule_last_stop_date", "TEXT DEFAULT ''"},
 		{"accounts", "schedule_stop_active", "INTEGER DEFAULT 0"},
 		{"accounts", "schedule_blocked_by_traffic", "INTEGER DEFAULT 0"}, {"accounts", "remark", "TEXT DEFAULT ''"}, {"accounts", "site_type", "TEXT DEFAULT 'international'"}, {"accounts", "group_key", "TEXT DEFAULT ''"}, {"accounts", "instance_name", "TEXT DEFAULT ''"}, {"accounts", "instance_type", "TEXT DEFAULT ''"}, {"accounts", "internet_max_bandwidth_out", "INTEGER DEFAULT 0"}, {"accounts", "public_ip", "TEXT DEFAULT ''"}, {"accounts", "public_ip_mode", "TEXT DEFAULT 'ecs_public_ip'"}, {"accounts", "eip_allocation_id", "TEXT DEFAULT ''"}, {"accounts", "eip_address", "TEXT DEFAULT ''"}, {"accounts", "eip_managed", "INTEGER DEFAULT 0"}, {"accounts", "private_ip", "TEXT DEFAULT ''"}, {"accounts", "cpu", "INTEGER DEFAULT 0"}, {"accounts", "memory", "INTEGER DEFAULT 0"}, {"accounts", "os_name", "TEXT DEFAULT ''"}, {"accounts", "stopped_mode", "TEXT DEFAULT ''"}, {"accounts", "health_status", "TEXT DEFAULT 'Unknown'"}, {"accounts", "traffic_api_status", "TEXT DEFAULT 'ok'"}, {"accounts", "traffic_api_message", "TEXT DEFAULT ''"}, {"accounts", "protection_suspended", "INTEGER DEFAULT 0"}, {"accounts", "protection_suspend_reason", "TEXT DEFAULT ''"}, {"accounts", "protection_suspend_notified_at", "INTEGER DEFAULT 0"}, {"accounts", "last_seen_at", "INTEGER DEFAULT 0"}, {"accounts", "missing_count", "INTEGER DEFAULT 0"}, {"accounts", "missing_since", "INTEGER DEFAULT 0"}, {"accounts", "cloud_presence", "TEXT DEFAULT 'present'"}, {"accounts", "is_deleted", "INTEGER DEFAULT 0"},
+		{"accounts", "window_enabled", "INTEGER DEFAULT 0"}, {"accounts", "window_daily_start", "TEXT DEFAULT ''"}, {"accounts", "window_daily_end", "TEXT DEFAULT ''"}, {"accounts", "window_month_days", "TEXT DEFAULT ''"},
+		{"accounts", "soft_fuse_state", "TEXT DEFAULT ''"}, {"accounts", "soft_fuse_payload", "TEXT DEFAULT ''"},
 	} {
 		if err := ensureColumn(s.DB, spec.table, spec.column, spec.definition); err != nil {
 			return err
@@ -378,7 +383,7 @@ func (s *Store) migratePlaintextSecrets() error {
 		}
 	}
 
-	for _, key := range []string{"notify_password", "notify_tg_token", "notify_tg_proxy_pass", "ddns_cf_token"} {
+	for _, key := range []string{"notify_password", "notify_tg_token", "notify_tg_proxy_pass", "ddns_cf_token", "notify_bark_device_key", "notify_bark_basic_pass", "ddns_secret", "remote_backup_password", "remote_backup_webdav_pass", "remote_backup_s3_secret_key"} {
 		var value string
 		err := s.DB.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&value)
 		if errors.Is(err, sql.ErrNoRows) || value == "" || strings.HasPrefix(value, "ENC1") {
@@ -854,7 +859,9 @@ func (s *Store) LoadAccounts(includeDeleted bool) ([]app.Account, error) {
 		COALESCE(internet_max_bandwidth_out,0),COALESCE(public_ip,''),COALESCE(public_ip_mode,'ecs_public_ip'),COALESCE(eip_allocation_id,''),COALESCE(eip_address,''),COALESCE(eip_managed,0),
 		COALESCE(private_ip,''),COALESCE(cpu,0),COALESCE(memory,0),COALESCE(os_name,''),COALESCE(stopped_mode,''),COALESCE(health_status,'Unknown'),
 		COALESCE(traffic_api_status,'ok'),COALESCE(traffic_api_message,''),COALESCE(protection_suspended,0),COALESCE(protection_suspend_reason,''),COALESCE(protection_suspend_notified_at,0),
-		COALESCE(last_seen_at,0),COALESCE(missing_count,0),COALESCE(missing_since,0),COALESCE(cloud_presence,'present'),COALESCE(is_deleted,0)
+		COALESCE(last_seen_at,0),COALESCE(missing_count,0),COALESCE(missing_since,0),COALESCE(cloud_presence,'present'),COALESCE(is_deleted,0),
+		COALESCE(window_enabled,0),COALESCE(window_daily_start,''),COALESCE(window_daily_end,''),COALESCE(window_month_days,''),
+		COALESCE(soft_fuse_state,''),COALESCE(soft_fuse_payload,'')
 		FROM accounts ` + where + ` ORDER BY COALESCE(region_id,''),COALESCE(remark,''),id`)
 	if err != nil {
 		return nil, err
@@ -863,8 +870,8 @@ func (s *Store) LoadAccounts(includeDeleted bool) ([]app.Account, error) {
 	result := []app.Account{}
 	for rows.Next() {
 		var a app.Account
-		var flags [8]int
-		err := rows.Scan(&a.ID, &a.AccessKeyID, &a.AccessKeySecret, &a.RegionID, &a.InstanceID, &a.MaxTraffic, &flags[0], &flags[1], &flags[2], &a.StartTime, &a.StopTime, &a.TrafficUsed, &a.TrafficBillingMonth, &a.InstanceStatus, &a.UpdatedAt, &a.LastKeepAliveAt, &flags[3], &a.ScheduleLastStartDate, &a.ScheduleLastStopDate, &flags[4], &flags[5], &a.Remark, &a.SiteType, &a.GroupKey, &a.InstanceName, &a.InstanceType, &a.InternetBandwidth, &a.PublicIP, &a.PublicIPMode, &a.EIPAllocationID, &a.EIPAddress, &flags[6], &a.PrivateIP, &a.CPU, &a.Memory, &a.OSName, &a.StoppedMode, &a.HealthStatus, &a.TrafficAPIStatus, &a.TrafficAPIMessage, &flags[7], &a.ProtectionSuspendReason, &a.ProtectionNotifiedAt, &a.LastSeenAt, &a.MissingCount, &a.MissingSince, &a.CloudPresence, &a.IsDeleted)
+		var flags [9]int
+		err := rows.Scan(&a.ID, &a.AccessKeyID, &a.AccessKeySecret, &a.RegionID, &a.InstanceID, &a.MaxTraffic, &flags[0], &flags[1], &flags[2], &a.StartTime, &a.StopTime, &a.TrafficUsed, &a.TrafficBillingMonth, &a.InstanceStatus, &a.UpdatedAt, &a.LastKeepAliveAt, &flags[3], &a.ScheduleLastStartDate, &a.ScheduleLastStopDate, &flags[4], &flags[5], &a.Remark, &a.SiteType, &a.GroupKey, &a.InstanceName, &a.InstanceType, &a.InternetBandwidth, &a.PublicIP, &a.PublicIPMode, &a.EIPAllocationID, &a.EIPAddress, &flags[6], &a.PrivateIP, &a.CPU, &a.Memory, &a.OSName, &a.StoppedMode, &a.HealthStatus, &a.TrafficAPIStatus, &a.TrafficAPIMessage, &flags[7], &a.ProtectionSuspendReason, &a.ProtectionNotifiedAt, &a.LastSeenAt, &a.MissingCount, &a.MissingSince, &a.CloudPresence, &a.IsDeleted, &flags[8], &a.WindowDailyStart, &a.WindowDailyEnd, &a.WindowMonthDays, &a.SoftFuseState, &a.SoftFusePayload)
 		if err != nil {
 			return nil, err
 		}
@@ -875,6 +882,7 @@ func (s *Store) LoadAccounts(includeDeleted bool) ([]app.Account, error) {
 		a.AccessKeySecret = secret
 		a.ScheduleEnabled, a.ScheduleStartEnabled, a.ScheduleStopEnabled = flags[0] != 0, flags[1] != 0, flags[2] != 0
 		a.AutoStartBlocked, a.ScheduleStopActive, a.ScheduleBlockedByTraffic, a.EIPManaged, a.ProtectionSuspended = flags[3] != 0, flags[4] != 0, flags[5] != 0, flags[6] != 0, flags[7] != 0
+		a.WindowEnabled = flags[8] != 0
 		result = append(result, a)
 	}
 	return result, rows.Err()
@@ -914,10 +922,10 @@ func (s *Store) UpsertAccount(a app.Account) error {
 	if a.ID == 0 {
 		idValue = nil
 	}
-	args := []any{idValue, a.AccessKeyID, secret, a.RegionID, a.InstanceID, a.MaxTraffic, boolInt(a.ScheduleEnabled), boolInt(a.ScheduleStartEnabled), boolInt(a.ScheduleStopEnabled), a.StartTime, a.StopTime, a.TrafficUsed, a.TrafficBillingMonth, a.InstanceStatus, a.UpdatedAt, a.LastKeepAliveAt, boolInt(a.AutoStartBlocked), a.ScheduleLastStartDate, a.ScheduleLastStopDate, boolInt(a.ScheduleStopActive), boolInt(a.ScheduleBlockedByTraffic), a.Remark, a.SiteType, a.GroupKey, a.InstanceName, a.InstanceType, a.InternetBandwidth, a.PublicIP, a.PublicIPMode, a.EIPAllocationID, a.EIPAddress, boolInt(a.EIPManaged), a.PrivateIP, a.CPU, a.Memory, a.OSName, a.StoppedMode, a.HealthStatus, a.TrafficAPIStatus, a.TrafficAPIMessage, boolInt(a.ProtectionSuspended), a.ProtectionSuspendReason, a.ProtectionNotifiedAt, a.LastSeenAt, a.MissingCount, a.MissingSince, a.CloudPresence, a.IsDeleted}
-	columns := "id,access_key_id,access_key_secret,region_id,instance_id,max_traffic,schedule_enabled,schedule_start_enabled,schedule_stop_enabled,start_time,stop_time,traffic_used,traffic_billing_month,instance_status,updated_at,last_keep_alive_at,auto_start_blocked,schedule_last_start_date,schedule_last_stop_date,schedule_stop_active,schedule_blocked_by_traffic,remark,site_type,group_key,instance_name,instance_type,internet_max_bandwidth_out,public_ip,public_ip_mode,eip_allocation_id,eip_address,eip_managed,private_ip,cpu,memory,os_name,stopped_mode,health_status,traffic_api_status,traffic_api_message,protection_suspended,protection_suspend_reason,protection_suspend_notified_at,last_seen_at,missing_count,missing_since,cloud_presence,is_deleted"
+	args := []any{idValue, a.AccessKeyID, secret, a.RegionID, a.InstanceID, a.MaxTraffic, boolInt(a.ScheduleEnabled), boolInt(a.ScheduleStartEnabled), boolInt(a.ScheduleStopEnabled), a.StartTime, a.StopTime, a.TrafficUsed, a.TrafficBillingMonth, a.InstanceStatus, a.UpdatedAt, a.LastKeepAliveAt, boolInt(a.AutoStartBlocked), a.ScheduleLastStartDate, a.ScheduleLastStopDate, boolInt(a.ScheduleStopActive), boolInt(a.ScheduleBlockedByTraffic), a.Remark, a.SiteType, a.GroupKey, a.InstanceName, a.InstanceType, a.InternetBandwidth, a.PublicIP, a.PublicIPMode, a.EIPAllocationID, a.EIPAddress, boolInt(a.EIPManaged), a.PrivateIP, a.CPU, a.Memory, a.OSName, a.StoppedMode, a.HealthStatus, a.TrafficAPIStatus, a.TrafficAPIMessage, boolInt(a.ProtectionSuspended), a.ProtectionSuspendReason, a.ProtectionNotifiedAt, a.LastSeenAt, a.MissingCount, a.MissingSince, a.CloudPresence, a.IsDeleted, boolInt(a.WindowEnabled), a.WindowDailyStart, a.WindowDailyEnd, a.WindowMonthDays, a.SoftFuseState, a.SoftFusePayload}
+	columns := "id,access_key_id,access_key_secret,region_id,instance_id,max_traffic,schedule_enabled,schedule_start_enabled,schedule_stop_enabled,start_time,stop_time,traffic_used,traffic_billing_month,instance_status,updated_at,last_keep_alive_at,auto_start_blocked,schedule_last_start_date,schedule_last_stop_date,schedule_stop_active,schedule_blocked_by_traffic,remark,site_type,group_key,instance_name,instance_type,internet_max_bandwidth_out,public_ip,public_ip_mode,eip_allocation_id,eip_address,eip_managed,private_ip,cpu,memory,os_name,stopped_mode,health_status,traffic_api_status,traffic_api_message,protection_suspended,protection_suspend_reason,protection_suspend_notified_at,last_seen_at,missing_count,missing_since,cloud_presence,is_deleted,window_enabled,window_daily_start,window_daily_end,window_month_days,soft_fuse_state,soft_fuse_payload"
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
-	_, err = s.DB.Exec(`INSERT INTO accounts(`+columns+`) VALUES(`+placeholders+`) ON CONFLICT(id) DO UPDATE SET access_key_id=excluded.access_key_id,access_key_secret=excluded.access_key_secret,region_id=excluded.region_id,instance_id=excluded.instance_id,max_traffic=excluded.max_traffic,schedule_enabled=excluded.schedule_enabled,schedule_start_enabled=excluded.schedule_start_enabled,schedule_stop_enabled=excluded.schedule_stop_enabled,start_time=excluded.start_time,stop_time=excluded.stop_time,traffic_used=excluded.traffic_used,traffic_billing_month=excluded.traffic_billing_month,instance_status=excluded.instance_status,updated_at=excluded.updated_at,last_keep_alive_at=excluded.last_keep_alive_at,auto_start_blocked=excluded.auto_start_blocked,schedule_last_start_date=excluded.schedule_last_start_date,schedule_stop_active=excluded.schedule_stop_active,schedule_last_stop_date=excluded.schedule_last_stop_date,schedule_blocked_by_traffic=excluded.schedule_blocked_by_traffic,remark=excluded.remark,site_type=excluded.site_type,group_key=excluded.group_key,instance_name=excluded.instance_name,instance_type=excluded.instance_type,internet_max_bandwidth_out=excluded.internet_max_bandwidth_out,public_ip=excluded.public_ip,public_ip_mode=excluded.public_ip_mode,eip_allocation_id=excluded.eip_allocation_id,eip_address=excluded.eip_address,eip_managed=excluded.eip_managed,private_ip=excluded.private_ip,cpu=excluded.cpu,memory=excluded.memory,os_name=excluded.os_name,stopped_mode=excluded.stopped_mode,health_status=excluded.health_status,traffic_api_status=excluded.traffic_api_status,traffic_api_message=excluded.traffic_api_message,protection_suspended=excluded.protection_suspended,protection_suspend_reason=excluded.protection_suspend_reason,protection_suspend_notified_at=excluded.protection_suspend_notified_at,last_seen_at=excluded.last_seen_at,missing_count=excluded.missing_count,missing_since=excluded.missing_since,cloud_presence=excluded.cloud_presence,is_deleted=excluded.is_deleted`, args...)
+	_, err = s.DB.Exec(`INSERT INTO accounts(`+columns+`) VALUES(`+placeholders+`) ON CONFLICT(id) DO UPDATE SET access_key_id=excluded.access_key_id,access_key_secret=excluded.access_key_secret,region_id=excluded.region_id,instance_id=excluded.instance_id,max_traffic=excluded.max_traffic,schedule_enabled=excluded.schedule_enabled,schedule_start_enabled=excluded.schedule_start_enabled,schedule_stop_enabled=excluded.schedule_stop_enabled,start_time=excluded.start_time,stop_time=excluded.stop_time,traffic_used=excluded.traffic_used,traffic_billing_month=excluded.traffic_billing_month,instance_status=excluded.instance_status,updated_at=excluded.updated_at,last_keep_alive_at=excluded.last_keep_alive_at,auto_start_blocked=excluded.auto_start_blocked,schedule_last_start_date=excluded.schedule_last_start_date,schedule_stop_active=excluded.schedule_stop_active,schedule_last_stop_date=excluded.schedule_last_stop_date,schedule_blocked_by_traffic=excluded.schedule_blocked_by_traffic,remark=excluded.remark,site_type=excluded.site_type,group_key=excluded.group_key,instance_name=excluded.instance_name,instance_type=excluded.instance_type,internet_max_bandwidth_out=excluded.internet_max_bandwidth_out,public_ip=excluded.public_ip,public_ip_mode=excluded.public_ip_mode,eip_allocation_id=excluded.eip_allocation_id,eip_address=excluded.eip_address,eip_managed=excluded.eip_managed,private_ip=excluded.private_ip,cpu=excluded.cpu,memory=excluded.memory,os_name=excluded.os_name,stopped_mode=excluded.stopped_mode,health_status=excluded.health_status,traffic_api_status=excluded.traffic_api_status,traffic_api_message=excluded.traffic_api_message,protection_suspended=excluded.protection_suspended,protection_suspend_reason=excluded.protection_suspend_reason,protection_suspend_notified_at=excluded.protection_suspend_notified_at,last_seen_at=excluded.last_seen_at,missing_count=excluded.missing_count,missing_since=excluded.missing_since,cloud_presence=excluded.cloud_presence,is_deleted=excluded.is_deleted,window_enabled=excluded.window_enabled,window_daily_start=excluded.window_daily_start,window_daily_end=excluded.window_daily_end,window_month_days=excluded.window_month_days,soft_fuse_state=excluded.soft_fuse_state,soft_fuse_payload=excluded.soft_fuse_payload`, args...)
 	return err
 }
 
@@ -970,6 +978,8 @@ func (s *Store) DeleteInstanceData(id int64) error {
 		{`DELETE FROM billing_cache WHERE account_id=?`, []any{id}},
 		{`DELETE FROM instance_traffic_usage WHERE account_id=?`, []any{id}},
 		{`DELETE FROM telegram_action_tokens WHERE account_id=?`, []any{id}},
+		{`DELETE FROM eip_swaps WHERE account_id=?`, []any{id}},
+		{`DELETE FROM dns_bindings WHERE account_id=?`, []any{id}},
 		{`DELETE FROM jobs WHERE entity_key=?`, []any{strconv.FormatInt(id, 10)}},
 		// Logs have no structured entity column in older databases. Remove
 		// messages containing this exact instance ID to avoid retaining its
@@ -1117,6 +1127,16 @@ func (s *Store) UpdateNetwork(id int64, fields map[string]any) error {
 	}
 	args = append(args, id)
 	_, err := s.DB.Exec(`UPDATE accounts SET `+strings.Join(set, ",")+` WHERE id=?`, args...)
+	return err
+}
+
+func (s *Store) UpdateInstanceWindow(id int64, enabled bool, dailyStart, dailyEnd, monthDays string) error {
+	_, err := s.DB.Exec(`UPDATE accounts SET window_enabled=?,window_daily_start=?,window_daily_end=?,window_month_days=? WHERE id=?`, boolInt(enabled), dailyStart, dailyEnd, monthDays, id)
+	return err
+}
+
+func (s *Store) UpdateSoftFuse(id int64, state, payload string) error {
+	_, err := s.DB.Exec(`UPDATE accounts SET soft_fuse_state=?,soft_fuse_payload=? WHERE id=?`, state, payload, id)
 	return err
 }
 

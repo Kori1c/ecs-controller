@@ -38,6 +38,14 @@ type EventConfig struct {
 	WebhookType    string
 	WebhookHeaders string
 	WebhookBody    string
+
+	BarkEnabled   bool
+	BarkServerURL string
+	BarkDeviceKey string
+	BarkGroup     string
+	BarkSound     string
+	BarkBasicUser string
+	BarkBasicPass string
 }
 
 type Event struct {
@@ -90,7 +98,32 @@ func ConfigFromSettings(settings map[string]string, openSecret func(string) (str
 		WebhookType:     settings["notify_wh_request_type"],
 		WebhookHeaders:  settings["notify_wh_headers"],
 		WebhookBody:     settings["notify_wh_body"],
+		BarkEnabled:     settingBool(settings["notify_bark_enabled"], false),
+		BarkServerURL:   settings["notify_bark_server_url"],
+		BarkDeviceKey:   open(settings["notify_bark_device_key"]),
+		BarkGroup:       settings["notify_bark_group"],
+		BarkSound:       settings["notify_bark_sound"],
+		BarkBasicUser:   settings["notify_bark_basic_user"],
+		BarkBasicPass:   open(settings["notify_bark_basic_pass"]),
 	}
+}
+
+// SplitChatIDs splits comma-, Chinese-comma-, space- or newline-delimited Telegram chat IDs.
+func SplitChatIDs(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '，' || r == ' ' || r == '\n' || r == '\r' || r == '\t'
+	})
+	seen := make(map[string]bool, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
 }
 
 func settingBool(value string, defaultValue bool) bool {
@@ -114,11 +147,20 @@ func (d Dispatcher) Dispatch(ctx context.Context, event Event) error {
 			succeeded++
 		}
 	}
-	if d.Config.TelegramEnabled && d.Config.TelegramToken != "" && d.Config.TelegramChatID != "" {
+	chatIDs := SplitChatIDs(d.Config.TelegramChatID)
+	if d.Config.TelegramEnabled && d.Config.TelegramToken != "" && len(chatIDs) > 0 {
 		attempts++
 		client, err := NewTelegramClient(d.Config.TelegramToken, d.Config.TelegramProxy, d.Config.TelegramURL, d.Config.TelegramIP, d.Config.TelegramPort, d.Config.TelegramUser, d.Config.TelegramPass)
 		if err == nil {
-			err = client.SendMessage(ctx, d.Config.TelegramChatID, event.Text, nil)
+			var tgErrs []string
+			for _, id := range chatIDs {
+				if sendErr := client.SendMessage(ctx, id, event.Text, nil); sendErr != nil {
+					tgErrs = append(tgErrs, id+": "+sendErr.Error())
+				}
+			}
+			if len(tgErrs) > 0 {
+				err = fmt.Errorf("%s", strings.Join(tgErrs, "; "))
+			}
 		}
 		if err != nil {
 			errs = append(errs, "Telegram: "+err.Error())
@@ -132,6 +174,29 @@ func (d Dispatcher) Dispatch(ctx context.Context, event Event) error {
 			errs = append(errs, "Webhook: "+err.Error())
 		} else {
 			succeeded++
+		}
+	}
+	if d.Config.BarkEnabled {
+		if _, key := NormalizeBarkEndpoint(d.Config.BarkServerURL, d.Config.BarkDeviceKey); key != "" {
+			attempts++
+			barkBody := event.Summary
+			if strings.TrimSpace(barkBody) == "" {
+				barkBody = event.Text
+			}
+			err := SendBark(ctx, BarkConfig{
+				Enabled:   true,
+				ServerURL: d.Config.BarkServerURL,
+				DeviceKey: d.Config.BarkDeviceKey,
+				Group:     d.Config.BarkGroup,
+				Sound:     d.Config.BarkSound,
+				BasicUser: d.Config.BarkBasicUser,
+				BasicPass: d.Config.BarkBasicPass,
+			}, event.Title, barkBody)
+			if err != nil {
+				errs = append(errs, "Bark: "+err.Error())
+			} else {
+				succeeded++
+			}
 		}
 	}
 	if len(errs) == 0 {

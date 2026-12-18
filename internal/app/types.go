@@ -67,6 +67,66 @@ type Account struct {
 	MissingSince             int64
 	CloudPresence            string
 	IsDeleted                int
+	WindowEnabled            bool
+	WindowDailyStart         string
+	WindowDailyEnd           string
+	WindowMonthDays          string
+	SoftFuseState            string
+	SoftFusePayload          string
+}
+
+type EIPProfile struct {
+	AllocationID       string `json:"allocationId"`
+	IPAddress          string `json:"ipAddress"`
+	RegionID           string `json:"regionId"`
+	ISP                string `json:"isp"`
+	Netmode            string `json:"netmode"`
+	InternetChargeType string `json:"internetChargeType"`
+	InstanceChargeType string `json:"instanceChargeType"`
+	Bandwidth          int    `json:"bandwidth"`
+	ResourceGroupID    string `json:"resourceGroupId"`
+	Name               string `json:"name"`
+	BandwidthPackageID string `json:"bandwidthPackageId"`
+	DeletionProtection bool   `json:"deletionProtection"`
+}
+
+type EIPSwap struct {
+	ID                 int64  `json:"id"`
+	AccountID          int64  `json:"accountId"`
+	InstanceID         string `json:"instanceId"`
+	RegionID           string `json:"regionId"`
+	OldAllocationID    string `json:"oldAllocationId"`
+	OldIP              string `json:"oldIp"`
+	NewAllocationID    string `json:"newAllocationId"`
+	NewIP              string `json:"newIp"`
+	BandwidthPackageID string `json:"bandwidthPackageId"`
+	ProfileJSON        string `json:"profileJson,omitempty"`
+	Status             string `json:"status"`
+	CreatedAt          int64  `json:"createdAt"`
+	UpdatedAt          int64  `json:"updatedAt"`
+}
+
+type DNSBinding struct {
+	ID           int64  `json:"id"`
+	AccountID    int64  `json:"accountId"`
+	Hostname     string `json:"hostname"`
+	RecordType   string `json:"recordType"`
+	Proxied      bool   `json:"proxied"`
+	Enabled      bool   `json:"enabled"`
+	LastIP       string `json:"lastIp"`
+	LastSyncedAt int64  `json:"lastSyncedAt"`
+	LastError    string `json:"lastError"`
+	CreatedAt    int64  `json:"createdAt"`
+	UpdatedAt    int64  `json:"updatedAt"`
+}
+
+type APIKey struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	KeyPrefix  string `json:"keyPrefix"`
+	Scope      string `json:"scope"`
+	LastUsedAt int64  `json:"lastUsedAt"`
+	CreatedAt  int64  `json:"createdAt"`
 }
 
 type EcsTask struct {

@@ -18,6 +18,7 @@ import (
 
 type Worker struct {
 	Store        *store.Store
+	DataDir      string
 	Cloud        cloud.Client
 	CloudFactory func(app.AccountGroup) cloud.Client
 	Log          *log.Logger
@@ -65,6 +66,7 @@ func (w *Worker) Monitor(ctx context.Context, interval time.Duration) {
 				w.Store.AddLog("warning", "月度流量状态重置失败: "+err.Error())
 			}
 			w.runDailyMaintenance(now)
+			w.runScheduledRemoteBackup(ctx, now)
 			w.reconcileCloudInventory(ctx, now)
 			accounts, err := w.Store.LoadAccounts(false)
 			if err != nil {
@@ -72,7 +74,7 @@ func (w *Worker) Monitor(ctx context.Context, interval time.Duration) {
 				continue
 			}
 			w.Store.AddLog("heartbeat", fmt.Sprintf("监控心跳正常：已检查 %d 个监控账号。", len(accounts)))
-			if w.ddnsEnabled() {
+			if hasAnyDNSConfig := w.ddnsEnabled() || w.hasEnabledDNSBindings(); hasAnyDNSConfig {
 				lastDDNS, _ := strconv.ParseInt(w.Store.GetSetting("last_ddns_reconcile", "0"), 10, 64)
 				if now.Unix()-lastDDNS >= 6*60*60 {
 					w.syncAllDDNS(ctx)
@@ -109,7 +111,7 @@ func (w *Worker) Monitor(ctx context.Context, interval time.Duration) {
 				if client == nil {
 					continue
 				}
-				transient := account.InstanceStatus == "Starting" || account.InstanceStatus == "Stopping" || account.InstanceStatus == "Pending" || account.InstanceStatus == "Unknown"
+				transient := account.InstanceStatus == "Starting" || account.InstanceStatus == "Stopping" || account.InstanceStatus == "Pending" || account.InstanceStatus == "Unknown" || w.hasPendingHighSample(account.ID, now)
 				shouldRefresh := account.UpdatedAt <= 0 || now.Unix()-account.UpdatedAt >= apiInterval || transient || now.Minute() == 0
 				if !shouldRefresh {
 					w.runCachedAutomation(ctx, client, &account, now, threshold, thresholdAction, shutdownMode, keepAlive, monthlyAutoStart)
@@ -386,19 +388,44 @@ func (w *Worker) runCachedAutomation(ctx context.Context, client cloud.Client, a
 	if account.MaxTraffic > 0 {
 		usagePercent = protectionTraffic / account.MaxTraffic * 100
 	}
+	w.checkTrafficWarnings(ctx, *account, now, usagePercent, threshold, protectionTraffic, protectionSource)
 	requiresProtection := account.MaxTraffic > 0 && usagePercent >= threshold
+	if !requiresProtection {
+		w.clearHighSample(account.ID, now)
+	}
 	if requiresProtection {
-		if thresholdAction == "stop_and_notify" && account.InstanceStatus == "Running" {
-			if err := client.StopInstance(ctx, account.RegionID, account.InstanceID, shutdownMode); err != nil {
+		confirmed := true
+		if thresholdAction != "notify_only" {
+			confirmed = w.confirmHighSample(*account, now, usagePercent, protectionTraffic, protectionSource)
+		}
+		if !confirmed {
+			// Wait for the next tick to confirm the CMS spike before stopping/fusing.
+		} else if thresholdAction == "soft_fuse_eip" || thresholdAction == "soft_fuse_sg" {
+			if account.SoftFuseState == "" && account.InstanceStatus == "Running" {
+				summary, fuseErr := w.executeSoftFuse(ctx, client, account, thresholdAction, shutdownMode)
+				if fuseErr != nil {
+					w.Store.AddLog("error", "软熔断执行失败: "+fuseErr.Error())
+				} else {
+					w.Store.AddLog("warning", fmt.Sprintf("%s: %s (%.2f%%, 来源: %s)", summary, account.InstanceID, usagePercent, protectionSource))
+					w.dispatchEvent(ctx, trafficEvent(*account, protectionTraffic, usagePercent, threshold, fmt.Sprintf("%s（来源：%s）", summary, protectionSource)))
+					account.ProtectionNotifiedAt = now.Unix()
+				}
+			}
+		} else if thresholdAction == "stop_and_notify" && account.InstanceStatus == "Running" {
+			if actualMode, err := stopInstanceWithFallback(ctx, client, *account, shutdownMode); err != nil {
 				w.Store.AddLog("error", "流量阈值停机失败: "+err.Error())
 			} else {
 				old := account.InstanceStatus
 				account.InstanceStatus = "Stopping"
 				account.ScheduleBlockedByTraffic = true
 				_ = w.Store.SetGroupScheduleBlocked(account.GroupKey, true)
-				w.Store.AddLog("warning", fmt.Sprintf("实例已达到流量保护阈值，已发起停机: %s (%.2f%%, 来源: %s)", account.InstanceID, usagePercent, protectionSource))
-				w.dispatchEvent(ctx, statusEvent(*account, old, "Stopping", fmt.Sprintf("%s 流量达到保护阈值，已提交停机。", protectionSource)))
-				w.dispatchEvent(ctx, trafficEvent(*account, protectionTraffic, usagePercent, threshold, fmt.Sprintf("已达到阈值，已提交停机（来源：%s）", protectionSource)))
+				note := ""
+				if actualMode != shutdownMode {
+					note = fmt.Sprintf("；已自动降级为 %s", actualMode)
+				}
+				w.Store.AddLog("warning", fmt.Sprintf("实例已达到流量保护阈值，已发起停机: %s (%.2f%%, 来源: %s%s)", account.InstanceID, usagePercent, protectionSource, note))
+				w.dispatchEvent(ctx, statusEvent(*account, old, "Stopping", fmt.Sprintf("%s 流量达到保护阈值，已提交停机%s。", protectionSource, note)))
+				w.dispatchEvent(ctx, trafficEvent(*account, protectionTraffic, usagePercent, threshold, fmt.Sprintf("已达到阈值，已提交停机（来源：%s%s）", protectionSource, note)))
 				account.ProtectionNotifiedAt = now.Unix()
 			}
 		} else if thresholdAction == "notify_only" && (account.ProtectionNotifiedAt == 0 || now.Unix()-account.ProtectionNotifiedAt >= 6*60*60) {
@@ -406,19 +433,38 @@ func (w *Worker) runCachedAutomation(ctx context.Context, client cloud.Client, a
 			account.ProtectionNotifiedAt = now.Unix()
 		}
 	} else if !account.ScheduleBlockedByTraffic {
-		w.runSchedule(ctx, client, account, now, shutdownMode)
-		if monthlyAutoStart && now.Day() == 1 && account.InstanceStatus == "Stopped" && !account.AutoStartBlocked && !scheduledStopBlocksAutomaticStart(*account) && !sameMonth(account.LastKeepAliveAt, now) {
-			if err := client.StartInstance(ctx, account.RegionID, account.InstanceID); err == nil {
-				account.InstanceStatus = "Starting"
-				account.LastKeepAliveAt = now.Unix()
-				w.dispatchEvent(ctx, statusEvent(*account, "Stopped", "Starting", "每月 1 号自动开机。"))
+		if monthlyAutoStart && now.Day() == 1 && account.SoftFuseState != "" && !sameMonth(account.LastKeepAliveAt, now) {
+			if restoredIP, summary, recErr := cloud.RestoreSoftFuse(ctx, client, *account); recErr == nil {
+				account.SoftFuseState = ""
+				account.SoftFusePayload = ""
+				if restoredIP != "" {
+					account.PublicIP = restoredIP
+					account.EIPAddress = restoredIP
+					_ = w.Store.UpdateNetwork(account.ID, map[string]any{"public_ip": restoredIP, "eip_address": restoredIP})
+				}
+				_ = w.Store.UpdateSoftFuse(account.ID, "", "")
+				w.Store.AddLog("info", fmt.Sprintf("月初已自动解除 %s 软熔断: %s", accountLabel(*account), summary))
+			} else {
+				w.Store.AddLog("error", "月初自动解除软熔断失败: "+recErr.Error())
 			}
 		}
-		if keepAlive && account.InstanceStatus == "Stopped" && canKeepAlive(*account, requiresProtection) {
-			if err := client.StartInstance(ctx, account.RegionID, account.InstanceID); err == nil {
-				account.InstanceStatus = "Starting"
-				account.LastKeepAliveAt = now.Unix()
-				w.dispatchEvent(ctx, statusEvent(*account, "Stopped", "Starting", "检测到实例停机，保活已提交开机。"))
+		if w.runInstanceWindow(ctx, client, account, now, shutdownMode) {
+			// Instance is outside its configured run window; skip start/keep-alive.
+		} else {
+			w.runSchedule(ctx, client, account, now, shutdownMode)
+			if monthlyAutoStart && now.Day() == 1 && account.InstanceStatus == "Stopped" && !account.AutoStartBlocked && !scheduledStopBlocksAutomaticStart(*account) && !sameMonth(account.LastKeepAliveAt, now) {
+				if err := client.StartInstance(ctx, account.RegionID, account.InstanceID); err == nil {
+					account.InstanceStatus = "Starting"
+					account.LastKeepAliveAt = now.Unix()
+					w.dispatchEvent(ctx, statusEvent(*account, "Stopped", "Starting", "每月 1 号自动开机。"))
+				}
+			}
+			if keepAlive && account.InstanceStatus == "Stopped" && canKeepAlive(*account, requiresProtection) {
+				if err := client.StartInstance(ctx, account.RegionID, account.InstanceID); err == nil {
+					account.InstanceStatus = "Starting"
+					account.LastKeepAliveAt = now.Unix()
+					w.dispatchEvent(ctx, statusEvent(*account, "Stopped", "Starting", "检测到实例停机，保活已提交开机。"))
+				}
 			}
 		}
 	}
@@ -443,19 +489,41 @@ func (w *Worker) applyTrafficProtection(ctx context.Context, client cloud.Client
 	if account.MaxTraffic > 0 {
 		usagePercent = protectionTraffic / account.MaxTraffic * 100
 	}
+	w.checkTrafficWarnings(ctx, *account, now, usagePercent, threshold, protectionTraffic, protectionSource)
 	requiresProtection := account.MaxTraffic > 0 && usagePercent >= threshold
+	if !requiresProtection {
+		w.clearHighSample(account.ID, now)
+	}
 	protectionAction := ""
+	if requiresProtection && thresholdAction != "notify_only" {
+		if !w.confirmHighSample(*account, now, usagePercent, protectionTraffic, protectionSource) {
+			return true
+		}
+	}
+	if requiresProtection && (thresholdAction == "soft_fuse_eip" || thresholdAction == "soft_fuse_sg") && account.SoftFuseState == "" && account.InstanceStatus == "Running" {
+		summary, fuseErr := w.executeSoftFuse(ctx, client, account, thresholdAction, shutdownMode)
+		if fuseErr != nil {
+			w.Store.AddLog("error", "软熔断执行失败: "+fuseErr.Error())
+		} else {
+			w.Store.AddLog("warning", fmt.Sprintf("%s: %s (%.2f%%, 来源: %s)", summary, account.InstanceID, usagePercent, protectionSource))
+			protectionAction = fmt.Sprintf("%s（来源：%s）", summary, protectionSource)
+		}
+	}
 	if requiresProtection && thresholdAction == "stop_and_notify" && account.InstanceStatus == "Running" {
-		if err := client.StopInstance(ctx, account.RegionID, account.InstanceID, shutdownMode); err != nil {
+		if actualMode, err := stopInstanceWithFallback(ctx, client, *account, shutdownMode); err != nil {
 			w.Store.AddLog("error", "流量阈值停机失败: "+err.Error())
 		} else {
 			old := account.InstanceStatus
 			account.InstanceStatus = "Stopping"
 			account.ScheduleBlockedByTraffic = true
 			_ = w.Store.SetGroupScheduleBlocked(account.GroupKey, true)
-			w.Store.AddLog("warning", fmt.Sprintf("实例已达到流量保护阈值，已发起停机: %s (%.2f%%, 来源: %s)", account.InstanceID, usagePercent, protectionSource))
-			w.dispatchEvent(ctx, statusEvent(*account, old, "Stopping", fmt.Sprintf("%s 流量达到保护阈值，已提交停机。", protectionSource)))
-			protectionAction = fmt.Sprintf("已达到阈值，已提交停机（来源：%s）", protectionSource)
+			note := ""
+			if actualMode != shutdownMode {
+				note = fmt.Sprintf("；已自动降级为 %s", actualMode)
+			}
+			w.Store.AddLog("warning", fmt.Sprintf("实例已达到流量保护阈值，已发起停机: %s (%.2f%%, 来源: %s%s)", account.InstanceID, usagePercent, protectionSource, note))
+			w.dispatchEvent(ctx, statusEvent(*account, old, "Stopping", fmt.Sprintf("%s 流量达到保护阈值，已提交停机%s。", protectionSource, note)))
+			protectionAction = fmt.Sprintf("已达到阈值，已提交停机（来源：%s%s）", protectionSource, note)
 		}
 	}
 	if requiresProtection && thresholdAction == "notify_only" {
@@ -466,6 +534,24 @@ func (w *Worker) applyTrafficProtection(ctx context.Context, client cloud.Client
 		account.ProtectionNotifiedAt = now.Unix()
 	}
 	if cmsAvailable && !requiresProtection && !account.ScheduleBlockedByTraffic {
+		if monthlyAutoStart && now.Day() == 1 && account.SoftFuseState != "" && !sameMonth(account.LastKeepAliveAt, now) {
+			if restoredIP, summary, recErr := cloud.RestoreSoftFuse(ctx, client, *account); recErr == nil {
+				account.SoftFuseState = ""
+				account.SoftFusePayload = ""
+				if restoredIP != "" {
+					account.PublicIP = restoredIP
+					account.EIPAddress = restoredIP
+					_ = w.Store.UpdateNetwork(account.ID, map[string]any{"public_ip": restoredIP, "eip_address": restoredIP})
+				}
+				_ = w.Store.UpdateSoftFuse(account.ID, "", "")
+				w.Store.AddLog("info", fmt.Sprintf("月初已自动解除 %s 软熔断: %s", accountLabel(*account), summary))
+			} else {
+				w.Store.AddLog("error", "月初自动解除软熔断失败: "+recErr.Error())
+			}
+		}
+		if w.runInstanceWindow(ctx, client, account, now, shutdownMode) {
+			return true
+		}
 		w.runSchedule(ctx, client, account, now, shutdownMode)
 		if monthlyAutoStart && now.Day() == 1 && account.InstanceStatus == "Stopped" && !account.AutoStartBlocked && !scheduledStopBlocksAutomaticStart(*account) && !sameMonth(account.LastKeepAliveAt, now) {
 			if err := client.StartInstance(ctx, account.RegionID, account.InstanceID); err == nil {
@@ -533,7 +619,7 @@ func (w *Worker) runSchedule(ctx context.Context, client cloud.Client, account *
 	stopHandled := false
 	if account.ScheduleStopEnabled && scheduleDue(now, account.StopTime, account.ScheduleLastStopDate) {
 		if account.InstanceStatus == "Running" {
-			if err := client.StopInstance(ctx, account.RegionID, account.InstanceID, shutdownMode); err == nil {
+			if _, err := stopInstanceWithFallback(ctx, client, *account, shutdownMode); err == nil {
 				account.InstanceStatus = "Stopping"
 				account.ScheduleStopActive = true
 				account.ScheduleLastStopDate = today
@@ -711,7 +797,7 @@ func (w *Worker) deleteInstance(ctx context.Context, job *store.Job) error {
 	}
 	if !notFound && status != "Stopped" && status != "Released" {
 		if status != "Stopping" {
-			if err := client.StopInstance(ctx, account.RegionID, account.InstanceID, w.Store.GetSetting("shutdown_mode", "KeepCharging")); err != nil {
+			if _, err := stopInstanceWithFallback(ctx, client, *account, w.Store.GetSetting("shutdown_mode", "KeepCharging")); err != nil {
 				return err
 			}
 			_ = w.Store.SetInstanceStatus(id, "Stopping")

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Kori1c/ecs-controller/internal/backup"
 	"github.com/Kori1c/ecs-controller/internal/store"
 )
 
@@ -28,22 +29,22 @@ func TestEncryptedBackupRoundTrip(t *testing.T) {
 	for i := range key {
 		key[i] = byte(i)
 	}
-	archive, err := buildBackupArchive(snapshot, root, key)
+	archive, err := backup.BuildArchive(snapshot, root, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	encrypted, err := encryptBackup(archive, "backup-pass")
+	encrypted, err := backup.Encrypt(archive, "backup-pass")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decryptBackup(encrypted, "wrong-pass"); err == nil {
+	if _, err := backup.Decrypt(encrypted, "wrong-pass"); err == nil {
 		t.Fatal("wrong backup password was accepted")
 	}
-	decoded, err := decryptBackup(encrypted, "backup-pass")
+	decoded, err := backup.Decrypt(encrypted, "backup-pass")
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored, err := extractBackup(encrypted, "backup-pass", t.TempDir())
+	restored, err := backup.ExtractEncrypted(encrypted, "backup-pass", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +106,7 @@ func TestBackupEndpointsUseSessionAndCSRFAndRestoreData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if createResponse.StatusCode != http.StatusOK || !bytes.HasPrefix(backupData, []byte(backupMagic)) {
+	if createResponse.StatusCode != http.StatusOK || !bytes.HasPrefix(backupData, []byte(backup.Magic)) {
 		t.Fatalf("create backup status=%d content-type=%s", createResponse.StatusCode, createResponse.Header.Get("Content-Type"))
 	}
 

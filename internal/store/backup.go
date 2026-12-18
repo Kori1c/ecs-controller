@@ -26,6 +26,12 @@ var backupTables = []string{
 	"passkey_credentials",
 }
 
+var optionalBackupTables = []string{
+	"eip_swaps",
+	"dns_bindings",
+	"api_keys",
+}
+
 // Snapshot creates a consistent SQLite snapshot even while WAL mode is active.
 func (s *Store) Snapshot(path string) error {
 	if path == "" {
@@ -107,6 +113,30 @@ func (s *Store) RestoreSnapshot(path string, encryptionKey [32]byte) error {
 		}
 		tableColLists[table] = strings.Join(quotedCols, ",")
 	}
+	optionalColLists := make(map[string]string, len(optionalBackupTables))
+	for _, table := range optionalBackupTables {
+		var count int
+		if err := source.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil || count != 1 {
+			continue
+		}
+		targetCols, err := tableColumns(s.DB, "main", table)
+		if err != nil {
+			continue
+		}
+		sourceCols, err := tableColumns(s.DB, "restore_source", table)
+		if err != nil {
+			continue
+		}
+		cols := commonColumns(targetCols, sourceCols)
+		if len(cols) == 0 {
+			continue
+		}
+		quotedCols := make([]string, len(cols))
+		for i, col := range cols {
+			quotedCols[i] = quoteSQLiteIdentifier(col)
+		}
+		optionalColLists[table] = strings.Join(quotedCols, ",")
+	}
 
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -123,6 +153,16 @@ func (s *Store) RestoreSnapshot(path string, encryptionKey [32]byte) error {
 		}
 		if _, err := tx.Exec(`INSERT INTO ` + table + ` (` + colList + `) SELECT ` + colList + ` FROM restore_source.` + table); err != nil {
 			return rollback(err)
+		}
+	}
+	for _, table := range optionalBackupTables {
+		if _, err := tx.Exec(`DELETE FROM ` + table); err != nil {
+			return rollback(err)
+		}
+		if colList := optionalColLists[table]; colList != "" {
+			if _, err := tx.Exec(`INSERT INTO ` + table + ` (` + colList + `) SELECT ` + colList + ` FROM restore_source.` + table); err != nil {
+				return rollback(err)
+			}
 		}
 	}
 	// Never revive sessions or an in-flight operation from an old backup.

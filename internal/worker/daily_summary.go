@@ -55,8 +55,13 @@ func (w *Worker) runDailyTrafficSummary(ctx context.Context, now time.Time) {
 }
 
 func hasConfiguredNotificationChannel(cfg notify.EventConfig) bool {
+	if cfg.BarkEnabled {
+		if _, key := notify.NormalizeBarkEndpoint(cfg.BarkServerURL, cfg.BarkDeviceKey); key != "" {
+			return true
+		}
+	}
 	return (cfg.EmailEnabled && cfg.Email != "" && cfg.SMTPHost != "") ||
-		(cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "") ||
+		(cfg.TelegramEnabled && cfg.TelegramToken != "" && len(notify.SplitChatIDs(cfg.TelegramChatID)) > 0) ||
 		(cfg.WebhookEnabled && cfg.WebhookURL != "")
 }
 

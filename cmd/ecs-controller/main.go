@@ -53,7 +53,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	w := &worker.Worker{Store: st, Cloud: client, CloudFactory: func(group app.AccountGroup) cloud.Client {
+	w := &worker.Worker{Store: st, DataDir: dataDir, Cloud: client, CloudFactory: func(group app.AccountGroup) cloud.Client {
 		return cloud.NewRPCService(group.AccessKeyID, group.AccessKeySecret, group.RegionID)
 	}, Log: log.Default()}
 	var workers sync.WaitGroup

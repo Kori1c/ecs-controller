@@ -6119,3 +6119,82 @@ input[type="number"]::-webkit-inner-spin-button {
         grid-template-columns: 1fr;
     }
 }
+
+.inst-feature-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 4px;
+}
+
+.inst-feature-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    border: 1px solid var(--line);
+    background: var(--control-bg);
+    color: var(--muted);
+}
+
+.inst-feature-badge--fuse {
+    border-color: color-mix(in srgb, var(--danger-text) 35%, var(--line));
+    background: color-mix(in srgb, var(--danger-text) 10%, transparent);
+    color: var(--danger-text);
+}
+
+.inst-feature-badge--window {
+    border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: var(--accent-light);
+    color: var(--accent-strong);
+}
+
+.inst-feature-badge--swap {
+    border-color: color-mix(in srgb, var(--warning-text) 40%, var(--line));
+    background: color-mix(in srgb, var(--warning-text) 12%, transparent);
+    color: var(--warning-text);
+}
+
+.api-key-reveal {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: var(--accent-light);
+    font-size: 12px;
+    word-break: break-all;
+}
+
+.api-key-reveal code {
+    display: block;
+    margin-top: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    color: var(--accent-strong);
+    user-select: all;
+}
+
+.api-key-list,
+.dns-binding-list {
+    display: grid;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.api-key-item,
+.dns-binding-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--control-bg);
+}

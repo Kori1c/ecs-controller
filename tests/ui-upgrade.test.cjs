@@ -48,4 +48,11 @@ test('template includes theme switcher, privacy toggle, Top-Nav, Hero Bento, uni
     assert.ok(template.includes("currentSettingsTab === 'about'"), 'about should be rendered inside system settings');
     assert.ok(!template.includes("currentMenu === 'about'"), 'about should not have a standalone top-level menu view');
     assert.ok(!/\.mobile-bottom-nav\s*\{[^}]*repeat\(5,\s*minmax/.test(css), 'mobile bottom nav should adapt to item count instead of hardcoding 5 columns');
+    assert.ok(template.includes('traffic_warnings'), 'settings should expose multi-level traffic warnings');
+    assert.ok(template.includes('soft_fuse_eip') && template.includes('soft_fuse_sg'), 'settings should expose soft-fuse actions');
+    assert.ok(template.includes("currentNotifyTab === 'bark'") && template.includes('sendTestBark'), 'notifications should include Bark tab');
+    assert.ok(template.includes('openEipSwapModal') && template.includes('confirmEipSwapAction') && template.includes('rollbackEipSwapAction'), 'instances should support lossless EIP swap confirmation/rollback');
+    assert.ok(template.includes('openWindowModal') && template.includes('save_instance_window'), 'instances should expose per-instance run window modal');
+    assert.ok(template.includes('createNewApiKey') && template.includes('/api/v1/widget/summary'), 'security settings should expose read-only API keys');
+    assert.ok(template.includes('runRemoteBackupNow') && template.includes('RemoteBackup'), 'backup settings should expose scheduled remote backup');
 });
