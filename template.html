@@ -151,13 +151,12 @@
                                     <div class="hero-traffic__progress-row">
                                         <div class="hero-progress-track" role="progressbar" :aria-valuenow="heroSummary.percent" aria-valuemin="0" aria-valuemax="100">
                                             <div class="hero-progress-fill" :class="{ warning: heroSummary.percent >= heroSummary.threshold }" :style="{ width: Math.min(heroSummary.percent, 100) + '%' }"></div>
-                                            <span v-for="wt in heroSummary.warningTicks" :key="'w-tick-' + wt" class="hero-progress-warn-tick" :style="{ left: wt + '%' }" :title="`预警线 ${wt}%`"></span>
                                             <span class="hero-progress-threshold" :style="{ left: Math.min(heroSummary.threshold, 100) + '%' }" :title="`保护阈值 ${heroSummary.threshold}%`"></span>
                                         </div>
                                         <span class="hero-traffic__percent" :class="{ warning: heroSummary.percent >= heroSummary.threshold }">{{ formatPercent(heroSummary.percent) }}%</span>
                                     </div>
                                     <div class="hero-traffic__foot">
-                                        <span>总剩余 {{ formatTrafficValue(heroSummary.remaining) }} · 距阈值 {{ formatTrafficValue(heroSummary.protectionRemaining) }}</span>
+                                        <span>总剩余 {{ formatTrafficValue(heroSummary.remaining) }}</span>
                                         <span class="hero-traffic__badge">{{ heroSummary.threshold }}% 阈值保护</span>
                                     </div>
                                 </div>
@@ -175,7 +174,6 @@
                                         <div class="hero-trend__controls">
                                             <div class="view-switch" role="group" aria-label="趋势时间范围">
                                                 <button type="button" @click="heroHistoryRange = '24h'; heroHistoryHoverIndex = -1" class="view-switch__btn" :class="{ active: heroHistoryRange === '24h' }">24 小时</button>
-                                                <button type="button" @click="heroHistoryRange = '7d'; heroHistoryHoverIndex = -1" class="view-switch__btn" :class="{ active: heroHistoryRange === '7d' }">7 天</button>
                                                 <button type="button" @click="heroHistoryRange = '30d'; heroHistoryHoverIndex = -1" class="view-switch__btn" :class="{ active: heroHistoryRange === '30d' }">30 天</button>
                                             </div>
                                         </div>
@@ -197,7 +195,7 @@
                                             <svg viewBox="0 0 560 148" class="history-svg" role="img" aria-label="出站流量趋势图">
                                                 <defs>
                                                     <linearGradient id="ecsHeroAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                                                        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.28" />
+                                                        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.26" />
                                                         <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.02" />
                                                     </linearGradient>
                                                 </defs>
@@ -205,9 +203,8 @@
                                                     <line :x1="heroHistoryChart.padLeft" :x2="546" :y1="tick.y" :y2="tick.y" class="history-grid-line" />
                                                     <text :x="heroHistoryChart.padLeft - 6" :y="tick.y + 3.5" text-anchor="end" class="history-axis-label">{{ tick.label }}</text>
                                                 </g>
-                                                <line v-if="heroHistoryChart.activePoint" :x1="heroHistoryChart.activePoint.x" :x2="heroHistoryChart.activePoint.x" y1="14" y2="118" class="history-hover-line" />
                                                 <path v-if="heroHistoryChart.areaPath" :d="heroHistoryChart.areaPath" fill="url(#ecsHeroAreaGrad)" />
-                                                <path v-if="heroHistoryChart.linePath" :d="heroHistoryChart.linePath" fill="none" class="history-line" />
+                                                <polyline v-if="heroHistoryChart.polyline" :points="heroHistoryChart.polyline" class="history-line" />
                                                 <g v-for="(pt, idx) in heroHistoryChart.points" :key="'hpt-' + idx">
                                                     <circle :cx="pt.x" :cy="pt.y" :r="heroHistoryHoverIndex === idx ? 4.5 : 2.5" class="history-point" :class="{ active: heroHistoryHoverIndex === idx }"
                                                         @mouseenter="heroHistoryHoverIndex = idx" @mouseleave="heroHistoryHoverIndex = -1" @click="heroHistoryHoverIndex = idx" />
@@ -236,20 +233,16 @@
                                     </span>
                                 </div>
                                 <div class="hero-metric">
-                                    <span class="hero-metric__label">保护余量 / 日均可用</span>
-                                    <strong class="hero-metric__value" :style="{ color: heroSummary.protectionRemaining <= 0 ? 'var(--danger-text)' : 'var(--accent)' }">
-                                        {{ formatTrafficValue(heroSummary.protectionRemaining) }}
-                                    </strong>
-                                    <span class="hero-metric__sub">本月余 {{ heroSummary.daysRemaining }} 天 · 日均 {{ formatTrafficValue(heroSummary.dailyBudget) }}</span>
-                                </div>
-                                <div class="hero-metric" style="border-right: 0;">
-                                    <span class="hero-metric__label">保护状态</span>
+                                    <span class="hero-metric__label">保护告警</span>
                                     <strong class="hero-metric__value" :style="{ color: instanceOverview.alertCount > 0 ? 'var(--danger-text)' : 'var(--success-text)' }">
                                         {{ instanceOverview.alertCount > 0 ? `${instanceOverview.alertCount} 台异常` : '运行正常' }}
                                     </strong>
-                                    <span class="hero-metric__sub">
-                                        {{ (config.Accounts || []).length }} 组 · 熔断 {{ instanceOverview.fusedCount }} · 时间窗 {{ instanceOverview.windowCount }}
-                                    </span>
+                                    <span class="hero-metric__sub">{{ instanceOverview.alertCount > 0 ? '存在超限或采样异常' : '全组流量处于安全区间' }}</span>
+                                </div>
+                                <div class="hero-metric" style="border-right: 0;">
+                                    <span class="hero-metric__label">账号组</span>
+                                    <strong class="hero-metric__value">{{ (config.Accounts || []).length }} 组</strong>
+                                    <span class="hero-metric__sub">统一驱动同步与保护</span>
                                 </div>
                                 <div class="hero-cost-box">
                                     <div class="hero-cost-box__col">
@@ -263,19 +256,6 @@
                                 </div>
                             </div>
                         </section>
-
-                        <div v-if="heroSummary.total > 0 && heroSummary.used > 0" class="hero-forecast-banner" :class="heroSummary.forecastExceeds ? 'is-warn' : 'is-safe'">
-                            <span>
-                                按本月日均消耗（{{ formatTrafficValue(heroSummary.dailyAvg) }}/天）估算，月底预计累计 <strong>{{ formatTrafficValue(heroSummary.projectedUsed) }}</strong>（{{ formatPercent(heroSummary.projectedPercent) }}%），
-                                <template v-if="heroSummary.forecastExceeds">
-                                    预计超出 {{ heroSummary.threshold }}% 保护线 <strong>{{ formatTrafficValue(heroSummary.projectedOver) }}</strong>，建议适当限流或调整启停策略。
-                                </template>
-                                <template v-else>
-                                    预计处于 {{ heroSummary.threshold }}% 安全保护线内（预留余量 {{ formatTrafficValue(heroSummary.protectionLimit - heroSummary.projectedUsed) }}）。
-                                </template>
-                            </span>
-                            <span class="text-xs text-[var(--muted)]">{{ heroSummary.elapsedDays }} / {{ heroSummary.daysInMonth }} 天</span>
-                        </div>
 
                         <section class="glass-panel instances-bento">
                             <div class="instances-header">
@@ -341,14 +321,10 @@
                                                         <span class="inst-name-cell__sub" :title="inst.instanceId">
                                                             {{ inst.instanceId }} · {{ inst.accountLabel }}
                                                         </span>
-                                                        <div v-if="inst.softFuseState || inst.runWindow?.enabled || inst.pendingEipSwap || (inst.instanceStatus === 'Stopped' && inst.stoppedMode === 'KeepCharging')" class="inst-feature-badges">
-                                                            <span v-if="inst.instanceStatus === 'Stopped' && inst.stoppedMode === 'KeepCharging'" class="inst-feature-badge inst-feature-badge--charging">停机仍计费</span>
+                                                        <div v-if="inst.softFuseState || inst.runWindow?.enabled || inst.pendingEipSwap" class="inst-feature-badges">
                                                             <span v-if="inst.softFuseState" class="inst-feature-badge inst-feature-badge--fuse">已软熔断 ({{ inst.softFuseState === 'eip' ? 'EIP' : '安全组' }})</span>
                                                             <span v-if="inst.runWindow?.enabled" class="inst-feature-badge inst-feature-badge--window">时间窗 {{ inst.runWindow.dailyStart && inst.runWindow.dailyEnd ? `${inst.runWindow.dailyStart}-${inst.runWindow.dailyEnd}` : inst.runWindow.monthDays }}</span>
-                                                            <span v-if="inst.pendingEipSwap" class="inst-feature-badge inst-feature-badge--swap">旧 IP 已保留 ({{ inst.pendingEipSwap.oldIp }})</span>
-                                                        </div>
-                                                        <div v-if="inst.dnsHostnames && inst.dnsHostnames.length" class="inst-dns-row">
-                                                            <span v-for="host in inst.dnsHostnames" :key="'tbl-dns-' + inst.id + '-' + host" class="inst-dns-pill">{{ host }}</span>
+                                                            <span v-if="inst.pendingEipSwap" class="inst-feature-badge inst-feature-badge--swap">待确认旧 IP ({{ inst.pendingEipSwap.oldIp }})</span>
                                                         </div>
                                                     </div>
                                                 </td>
@@ -378,9 +354,8 @@
                                                             <span v-else>{{ formatTrafficValue(inst.flow_used) }} / {{ inst.flow_total }} GB</span>
                                                             <span class="text-[var(--muted)]">{{ formatPercent(inst.percentageOfUse) }}%</span>
                                                         </div>
-                                                        <div class="progress-track" style="height: 6px; position: relative;">
+                                                        <div class="progress-track" style="height: 6px;">
                                                             <div class="progress-fill" :class="{ warning: inst.rate95 }" :style="{ width: Math.min(inst.percentageOfUse, 100) + '%' }"></div>
-                                                            <span class="inst-progress-threshold" :style="{ left: Math.min(heroSummary.threshold, 100) + '%' }"></span>
                                                         </div>
                                                     </div>
                                                 </td>
@@ -422,13 +397,9 @@
                                             <span class="inst-card__spec-chip">{{ getRegionName(item.regionId) }}</span>
                                             <span class="inst-card__spec-chip">{{ formatInstanceSpec(item) }}</span>
                                             <span class="inst-card__spec-chip">{{ formatPublicBandwidth(item) }}</span>
-                                            <span v-if="item.instanceStatus === 'Stopped' && item.stoppedMode === 'KeepCharging'" class="inst-feature-badge inst-feature-badge--charging">停机仍计费</span>
                                             <span v-if="item.softFuseState" class="inst-feature-badge inst-feature-badge--fuse">已软熔断</span>
                                             <span v-if="item.runWindow?.enabled" class="inst-feature-badge inst-feature-badge--window">时间窗</span>
-                                            <span v-if="item.pendingEipSwap" class="inst-feature-badge inst-feature-badge--swap">旧 IP 已保留</span>
-                                        </div>
-                                        <div v-if="item.dnsHostnames && item.dnsHostnames.length" class="inst-dns-row">
-                                            <span v-for="host in item.dnsHostnames" :key="'mob-dns-' + item.id + '-' + host" class="inst-dns-pill">{{ host }}</span>
+                                            <span v-if="item.pendingEipSwap" class="inst-feature-badge inst-feature-badge--swap">待确认旧 IP</span>
                                         </div>
                                         <div class="inst-card__row">
                                             <span class="text-[var(--muted)]">公网 IP</span>
@@ -443,21 +414,15 @@
                                                 <span>{{ item.trafficScope === 'account' ? '账号共享流量' : 'CMS 流量' }}</span>
                                                 <span><strong>{{ formatTrafficValue(item.flow_used) }}</strong> / {{ item.flow_total }} GB ({{ formatPercent(item.percentageOfUse) }}%)</span>
                                             </div>
-                                            <div class="progress-track" style="height: 6px; position: relative;">
+                                            <div class="progress-track" style="height: 6px;">
                                                 <div class="progress-fill" :class="{ warning: item.rate95 }" :style="{ width: Math.min(item.percentageOfUse, 100) + '%' }"></div>
-                                                <span class="inst-progress-threshold" :style="{ left: Math.min(heroSummary.threshold, 100) + '%' }"></span>
-                                            </div>
-                                        </div>
-                                        <div v-if="item.pendingEipSwap" class="inst-swap-bar">
-                                            <span class="inst-swap-bar__info">旧 IP 待确认</span>
-                                            <div class="inst-swap-bar__actions">
-                                                <button type="button" @click="rollbackEipSwapAction(item)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">回退 IP</button>
-                                                <button type="button" @click="confirmEipSwapAction(item)" class="link-btn link-btn--danger" :disabled="isRefreshingInstance(item.id)">释放旧 IP</button>
                                             </div>
                                         </div>
                                         <div class="inst-card__foot">
                                             <div class="flex flex-wrap gap-1.5">
                                                 <button v-if="item.softFuseState" type="button" @click="recoverInstanceSoftFuse(item.id)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">解除熔断</button>
+                                                <button v-if="item.pendingEipSwap" type="button" @click="confirmEipSwapAction(item)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">确认释放旧 IP</button>
+                                                <button v-if="item.pendingEipSwap" type="button" @click="rollbackEipSwapAction(item)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">回退旧 IP</button>
                                                 <button v-if="item.instanceStatus === 'Stopped' || item.instanceStatus === 'Unknown'" @click="controlInstance(item.id, 'start')" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">开机</button>
                                                 <button v-if="item.instanceStatus === 'Running'" @click="controlInstance(item.id, 'stop')" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">停机</button>
                                                 <button v-if="canReplaceIp(item)" @click="openEipSwapModal(item)" class="link-btn" :disabled="isRefreshingInstance(item.id)">换 IP</button>
@@ -493,14 +458,9 @@
                                         <span class="inst-card__spec-chip">{{ formatInstanceSpec(item) }}</span>
                                         <span class="inst-card__spec-chip">{{ formatPublicBandwidth(item) }}</span>
                                         <span v-if="item.osName" class="inst-card__spec-chip truncate" :title="item.osName">{{ item.osName }}</span>
-                                        <span v-if="item.instanceStatus === 'Stopped' && item.stoppedMode === 'KeepCharging'" class="inst-feature-badge inst-feature-badge--charging">停机仍计费</span>
                                         <span v-if="item.softFuseState" class="inst-feature-badge inst-feature-badge--fuse">已软熔断 ({{ item.softFuseState === 'eip' ? 'EIP' : '安全组' }})</span>
                                         <span v-if="item.runWindow?.enabled" class="inst-feature-badge inst-feature-badge--window">时间窗</span>
-                                        <span v-if="item.pendingEipSwap" class="inst-feature-badge inst-feature-badge--swap">旧 IP 已保留</span>
-                                    </div>
-
-                                    <div v-if="item.dnsHostnames && item.dnsHostnames.length" class="inst-dns-row">
-                                        <span v-for="host in item.dnsHostnames" :key="'desk-dns-' + item.id + '-' + host" class="inst-dns-pill">{{ host }}</span>
+                                        <span v-if="item.pendingEipSwap" class="inst-feature-badge inst-feature-badge--swap">待确认旧 IP</span>
                                     </div>
 
                                     <div class="inst-card__row">
@@ -517,19 +477,10 @@
                                             <span>{{ item.trafficScope === 'account' ? '账号聚合流量' : 'CMS 实例流量' }}</span>
                                             <span><strong>{{ formatTrafficValue(item.flow_used) }}</strong> / {{ item.flow_total }} GB · {{ formatPercent(item.percentageOfUse) }}%</span>
                                         </div>
-                                        <div class="progress-track" style="height: 6px; position: relative;" role="progressbar" :aria-valuenow="item.percentageOfUse" aria-valuemin="0" aria-valuemax="100">
+                                        <div class="progress-track" style="height: 6px;" role="progressbar" :aria-valuenow="item.percentageOfUse" aria-valuemin="0" aria-valuemax="100">
                                             <div class="progress-fill" :class="{ warning: item.rate95 }" :style="{ width: Math.min(item.percentageOfUse, 100) + '%' }"></div>
-                                            <span class="inst-progress-threshold" :style="{ left: Math.min(heroSummary.threshold, 100) + '%' }"></span>
                                         </div>
                                         <p v-if="hasTrafficIssue(item)" class="text-xs text-[var(--danger-text)]">{{ trafficIssueText(item) }}</p>
-                                    </div>
-
-                                    <div v-if="isAdmin && item.pendingEipSwap" class="inst-swap-bar">
-                                        <span class="inst-swap-bar__info">旧 IP 待确认</span>
-                                        <div class="inst-swap-bar__actions">
-                                            <button type="button" @click="rollbackEipSwapAction(item)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">回退 IP</button>
-                                            <button type="button" @click="confirmEipSwapAction(item)" class="link-btn link-btn--danger" :disabled="isRefreshingInstance(item.id)">释放旧 IP</button>
-                                        </div>
                                     </div>
 
                                     <div v-if="isAdmin" class="inst-card__foot">
@@ -539,6 +490,8 @@
                                         <template v-else>
                                             <div class="flex flex-wrap gap-1.5">
                                                 <button v-if="item.softFuseState" type="button" @click="recoverInstanceSoftFuse(item.id)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">解除熔断</button>
+                                                <button v-if="item.pendingEipSwap" type="button" @click="confirmEipSwapAction(item)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">确认释放旧 IP</button>
+                                                <button v-if="item.pendingEipSwap" type="button" @click="rollbackEipSwapAction(item)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">回退旧 IP</button>
                                                 <button v-if="item.instanceStatus === 'Stopped' || item.instanceStatus === 'Unknown'" @click="controlInstance(item.id, 'start')" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">开机</button>
                                                 <button v-if="item.instanceStatus === 'Running'" @click="controlInstance(item.id, 'stop')" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">停机</button>
                                                 <button v-if="canReplaceIp(item)" @click="openEipSwapModal(item)" class="link-btn" :disabled="isRefreshingInstance(item.id)">换 IP</button>
@@ -717,13 +670,13 @@
 
                         <div class="settings-layout">
                             <nav class="settings-nav" aria-label="系统设置分类">
-                                <button v-for="item in settingsItems" :key="item.key" type="button"
-                                    @click="currentSettingsTab = item.key" class="settings-nav__button"
-                                    :class="{ active: currentSettingsTab === item.key }"
-                                    :aria-current="currentSettingsTab === item.key ? 'page' : undefined">
-                                    <span class="settings-nav__icon" v-html="item.icon"></span>
-                                    <span>{{ item.label }}</span>
-                                </button>
+                                <div v-for="group in settingsGroups" :key="group.key" class="settings-nav__group">
+                                    <p class="settings-nav__group-title">{{ group.label }}</p>
+                                    <button v-for="item in group.items" :key="item.key" type="button"
+                                        @click="currentSettingsTab = item.key" class="settings-nav__button"
+                                        :class="{ active: currentSettingsTab === item.key }"
+                                        :aria-current="currentSettingsTab === item.key ? 'page' : undefined">{{ item.label }}</button>
+                                </div>
                             </nav>
                             <div class="settings-category-mobile">
                                 <label class="field-label" for="settings-category">设置分类</label>
@@ -1789,7 +1742,6 @@
                     <div class="manage-head-actions">
                         <div class="view-switch" role="group" aria-label="时间范围">
                             <button type="button" @click="historyRange = '24h'; historyHoverIndex = -1" class="view-switch__btn" :class="{ active: historyRange === '24h' }">近 24 小时</button>
-                            <button type="button" @click="historyRange = '7d'; historyHoverIndex = -1" class="view-switch__btn" :class="{ active: historyRange === '7d' }">近 7 天</button>
                             <button type="button" @click="historyRange = '30d'; historyHoverIndex = -1" class="view-switch__btn" :class="{ active: historyRange === '30d' }">近 30 天</button>
                         </div>
                         <button type="button" @click="closeTrafficHistory" class="ghost-button">关闭</button>
@@ -1823,9 +1775,8 @@
                                 <line :x1="historyChart.padLeft" :x2="624" :y1="tick.y" :y2="tick.y" class="history-grid-line" />
                                 <text :x="historyChart.padLeft - 8" :y="tick.y + 4" text-anchor="end" class="history-axis-label">{{ tick.label }}</text>
                             </g>
-                            <line v-if="historyChart.activePoint" :x1="historyChart.activePoint.x" :x2="historyChart.activePoint.x" y1="14" y2="190" class="history-hover-line" />
                             <path v-if="historyChart.areaPath" :d="historyChart.areaPath" fill="url(#ecsHistoryAreaGrad)" />
-                            <path v-if="historyChart.linePath" :d="historyChart.linePath" fill="none" class="history-line" />
+                            <polyline v-if="historyChart.polyline" :points="historyChart.polyline" class="history-line" />
                             <g v-for="(pt, idx) in historyChart.points" :key="'pt-' + idx">
                                 <circle :cx="pt.x" :cy="pt.y" :r="historyHoverIndex === idx ? 5 : 3" class="history-point" :class="{ active: historyHoverIndex === idx }"
                                     @mouseenter="historyHoverIndex = idx" @mouseleave="historyHoverIndex = -1" @click="historyHoverIndex = idx" />
@@ -2024,63 +1975,27 @@
         </div>
 
         <div v-if="showEipSwapModal && eipSwapTarget" class="account-modal-overlay" @click.self="closeEipSwapModal">
-            <div class="glass-panel account-modal eip-swap-modal" role="dialog" aria-modal="true" aria-labelledby="eip-swap-title">
+            <div class="glass-panel account-modal" role="dialog" aria-modal="true" aria-labelledby="eip-swap-title">
                 <div class="section-head">
                     <div>
-                        <p class="subtle-label">无损更换弹性公网 IP（保留原属性与共享带宽包）</p>
-                        <h2 id="eip-swap-title" class="section-title">{{ eipSwapTarget.remark || eipSwapTarget.instanceName || eipSwapTarget.instanceId }} · {{ getRegionName(eipSwapTarget.regionId) }}</h2>
+                        <p class="subtle-label">无损更换公网 IP</p>
+                        <h2 id="eip-swap-title" class="section-title">{{ eipSwapTarget.remark || eipSwapTarget.instanceName || eipSwapTarget.instanceId }}</h2>
                     </div>
-                    <div class="flex items-center gap-2">
-                        <button type="button" @click="refreshEipProfile" class="ghost-button compact-button" :disabled="eipSwapInspecting || eipSwapExecuting">
-                            {{ eipSwapInspecting ? '读取中...' : '刷新核对单' }}
-                        </button>
-                        <button type="button" @click="closeEipSwapModal" class="ghost-button compact-button">关闭</button>
-                    </div>
+                    <button type="button" @click="closeEipSwapModal" class="ghost-button compact-button">关闭</button>
                 </div>
                 <div v-if="eipSwapInspecting" class="mt-4 text-sm text-[var(--muted)]">正在读取当前 EIP 云端属性与共享带宽包信息...</div>
-                <div v-else class="mt-4 space-y-4">
-                    <div class="eip-profile-grid">
-                        <div class="eip-profile-cell">
-                            <span class="eip-profile-cell__label">当前公网 IP</span>
-                            <strong class="eip-profile-cell__value privacy-sensitive">{{ eipSwapProfile?.ipAddress || eipSwapTarget.publicIp || '-' }}</strong>
-                        </div>
-                        <div class="eip-profile-cell">
-                            <span class="eip-profile-cell__label">EIP 实例 ID</span>
-                            <strong class="eip-profile-cell__value font-mono text-xs">{{ eipSwapProfile?.allocationId || eipSwapTarget.eipAllocationId || '-' }}</strong>
-                        </div>
-                        <div class="eip-profile-cell">
-                            <span class="eip-profile-cell__label">所属地域</span>
-                            <strong class="eip-profile-cell__value">{{ getRegionName(eipSwapProfile?.regionId || eipSwapTarget.regionId) }}</strong>
-                        </div>
-                        <div class="eip-profile-cell">
-                            <span class="eip-profile-cell__label">线路类型 (ISP)</span>
-                            <strong class="eip-profile-cell__value">{{ eipSwapProfile?.isp || 'BGP (多线)' }}</strong>
-                        </div>
-                        <div class="eip-profile-cell">
-                            <span class="eip-profile-cell__label">网络类型</span>
-                            <strong class="eip-profile-cell__value">{{ eipSwapProfile?.netmode || 'public' }}</strong>
-                        </div>
-                        <div class="eip-profile-cell">
-                            <span class="eip-profile-cell__label">实例付费方式</span>
-                            <strong class="eip-profile-cell__value">{{ eipSwapProfile?.instanceChargeType || 'PostPaid' }}</strong>
-                        </div>
-                        <div class="eip-profile-cell">
-                            <span class="eip-profile-cell__label">流量计费方式</span>
-                            <strong class="eip-profile-cell__value">{{ eipSwapProfile?.internetChargeType || 'PayByTraffic' }}</strong>
-                        </div>
-                        <div class="eip-profile-cell">
-                            <span class="eip-profile-cell__label">峰值带宽</span>
-                            <strong class="eip-profile-cell__value">{{ eipSwapProfile?.bandwidth || eipSwapTarget.internetMaxBandwidthOut || '-' }} Mbps</strong>
-                        </div>
-                        <div class="eip-profile-cell">
-                            <span class="eip-profile-cell__label">共享带宽包 / 资源组</span>
-                            <strong class="eip-profile-cell__value">{{ eipSwapProfile?.bandwidthPackageId || eipSwapProfile?.resourceGroupId || '独立 EIP · 默认资源组' }}</strong>
+                <div v-else class="mt-4 space-y-3">
+                    <div class="summary-block">
+                        <h4>当前 EIP 属性核对（新 EIP 将按原配置申请并保持共享带宽包）</h4>
+                        <div class="summary-list">
+                            <div><span>当前 IP</span><strong class="privacy-sensitive">{{ eipSwapProfile?.ipAddress || eipSwapTarget.publicIp || '-' }}</strong></div>
+                            <div><span>线路类型 (ISP)</span><strong>{{ eipSwapProfile?.isp || 'BGP' }}</strong></div>
+                            <div><span>峰值带宽</span><strong>{{ eipSwapProfile?.bandwidth || eipSwapTarget.internetMaxBandwidthOut || '-' }} Mbps</strong></div>
+                            <div><span>计费方式</span><strong>{{ eipSwapProfile?.internetChargeType || 'PayByTraffic' }}</strong></div>
+                            <div v-if="eipSwapProfile?.bandwidthPackageId"><span>共享带宽包</span><strong>{{ eipSwapProfile.bandwidthPackageId }}</strong></div>
+                            <div v-if="eipSwapProfile?.resourceGroupId"><span>资源组</span><strong>{{ eipSwapProfile.resourceGroupId }}</strong></div>
                         </div>
                     </div>
-                    <label class="settings-toggle">
-                        <span><span>我已核对以上 EIP 属性与共享带宽包配置无误</span><span class="settings-hint">新 EIP 将严格按原线路/计费/带宽申请并自动加回原共享带宽包与关联 DNS。</span></span>
-                        <span class="switch-control"><input type="checkbox" v-model="eipSwapChecked"><span class="switch-slider"></span></span>
-                    </label>
                     <label class="settings-toggle">
                         <span><span>先保留旧 EIP（支持一键无损回退）</span><span class="settings-hint">绑定新 EIP 后暂不释放旧 EIP，待您确认连通性后再手动释放或一键回退；保留期间仍按阿里云规格计费。</span></span>
                         <span class="switch-control"><input type="checkbox" v-model="eipSwapKeepOld"><span class="switch-slider"></span></span>
@@ -2088,7 +2003,7 @@
                 </div>
                 <div class="top-action-row" style="justify-content: flex-end; margin-top: 20px;">
                     <button type="button" @click="closeEipSwapModal" class="ghost-button" :disabled="eipSwapExecuting">取消</button>
-                    <button type="button" @click="executeEipSwap" class="solid-button" :disabled="eipSwapInspecting || eipSwapExecuting || !eipSwapChecked">
+                    <button type="button" @click="executeEipSwap" class="solid-button" :disabled="eipSwapInspecting || eipSwapExecuting">
                         {{ eipSwapExecuting ? '更换中...' : '确认更换公网 IP' }}
                     </button>
                 </div>
@@ -2866,7 +2781,6 @@
                 const eipSwapTarget = ref(null);
                 const eipSwapProfile = ref(null);
                 const eipSwapInspecting = ref(false);
-                const eipSwapChecked = ref(true);
                 const eipSwapKeepOld = ref(true);
                 const eipSwapExecuting = ref(false);
                 const showWindowModal = ref(false);
@@ -3350,8 +3264,6 @@
                     let stopped = 0;
                     let other = 0;
                     let alertCount = 0;
-                    let fusedCount = 0;
-                    let windowCount = 0;
                     let peakPercent = 0;
                     let peakItem = null;
 
@@ -3359,8 +3271,6 @@
                         if (item.instanceStatus === 'Running') running += 1;
                         else if (item.instanceStatus === 'Stopped') stopped += 1;
                         else other += 1;
-                        if (item.softFuseState) fusedCount += 1;
-                        if (item.runWindow?.enabled) windowCount += 1;
 
                         const pct = Number(item.percentageOfUse || 0);
                         if (Number.isFinite(pct) && pct >= peakPercent) {
@@ -3405,8 +3315,6 @@
                         stopped,
                         other,
                         alertCount,
-                        fusedCount,
-                        windowCount,
                         peakPercent,
                         peakName,
                         peakTraffic,
@@ -3454,46 +3362,7 @@
                     const threshold = Number.isFinite(thresholdRaw) && thresholdRaw > 0 && thresholdRaw <= 100 ? thresholdRaw : 95;
                     const percent = total > 0 ? (used / total) * 100 : 0;
                     const remaining = Math.max(0, total - used);
-                    const protectionLimit = total * (threshold / 100);
-                    const protectionRemaining = Math.max(0, protectionLimit - used);
-
-                    const rawWarnings = String(config.value?.traffic_warnings || '').replace(/，/g, ',');
-                    const warningTicks = rawWarnings
-                        .split(',')
-                        .map((s) => Number(s.trim()))
-                        .filter((n) => Number.isFinite(n) && n > 0 && n < threshold)
-                        .slice(0, 5);
-
-                    const now = new Date();
-                    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-                    const elapsedDays = Math.max(1 / 24, now.getDate() - 1 + (now.getHours() + now.getMinutes() / 60) / 24);
-                    const daysRemaining = Math.max(1, daysInMonth - now.getDate() + 1);
-                    const dailyAvg = used / elapsedDays;
-                    const dailyBudget = protectionRemaining / daysRemaining;
-                    const projectedUsed = dailyAvg * daysInMonth;
-                    const projectedPercent = total > 0 ? (projectedUsed / total) * 100 : 0;
-                    const forecastExceeds = protectionLimit > 0 && projectedUsed > protectionLimit;
-                    const projectedOver = Math.max(0, projectedUsed - protectionLimit);
-
-                    return {
-                        used,
-                        total,
-                        remaining,
-                        percent,
-                        threshold,
-                        warningTicks,
-                        protectionLimit,
-                        protectionRemaining,
-                        daysInMonth,
-                        elapsedDays: Math.max(1, now.getDate()),
-                        daysRemaining,
-                        dailyAvg,
-                        dailyBudget,
-                        projectedUsed,
-                        projectedPercent,
-                        forecastExceeds,
-                        projectedOver
-                    };
+                    return { used, total, remaining, percent, threshold };
                 });
 
                 const buildHistoryChart = (raw, range, hoverIndex, width, height) => {
@@ -3505,7 +3374,7 @@
                     const plotHeight = height - padTop - padBottom;
 
                     if (!raw || !raw.length) {
-                        return { padLeft, yTicks: [], xLabels: [], points: [], polyline: '', linePath: '', areaPath: '', maxValue: 0, latestValue: 0, activePoint: null };
+                        return { padLeft, yTicks: [], xLabels: [], points: [], polyline: '', areaPath: '', maxValue: 0, latestValue: 0, activePoint: null };
                     }
 
                     const values = raw.map((item) => Math.max(0, Number(item.value) || 0));
@@ -3535,9 +3404,9 @@
                             ? padLeft + plotWidth / 2
                             : padLeft + (plotWidth * idx) / (count - 1);
                         const y = padTop + plotHeight * (1 - val / yMax);
-                        const label = range === '24h'
-                            ? String(item.time || '')
-                            : String(item.date || '').slice(5);
+                        const label = range === '30d'
+                            ? String(item.date || '').slice(5)
+                            : String(item.time || '');
                         return {
                             x: Number(x.toFixed(1)),
                             y: Number(y.toFixed(1)),
@@ -3549,21 +3418,9 @@
 
                     const polyline = points.map((pt) => `${pt.x},${pt.y}`).join(' ');
                     const baseY = padTop + plotHeight;
-                    let linePath = '';
-                    let areaPath = '';
-                    if (points.length === 1) {
-                        linePath = `M ${points[0].x} ${points[0].y}`;
-                    } else {
-                        const segs = [`M ${points[0].x} ${points[0].y}`];
-                        for (let i = 0; i < points.length - 1; i += 1) {
-                            const p0 = points[i];
-                            const p1 = points[i + 1];
-                            const cx = Number(((p0.x + p1.x) / 2).toFixed(1));
-                            segs.push(`C ${cx} ${p0.y} ${cx} ${p1.y} ${p1.x} ${p1.y}`);
-                        }
-                        linePath = segs.join(' ');
-                        areaPath = `${linePath} L ${points[points.length - 1].x} ${baseY} L ${points[0].x} ${baseY} Z`;
-                    }
+                    const areaPath = points.length > 1
+                        ? `M ${points[0].x} ${baseY} L ${points.map((pt) => `${pt.x} ${pt.y}`).join(' L ')} L ${points[points.length - 1].x} ${baseY} Z`
+                        : '';
 
                     const xLabels = [];
                     if (points.length === 1) {
@@ -3584,7 +3441,6 @@
                         xLabels,
                         points,
                         polyline,
-                        linePath,
                         areaPath,
                         maxValue: rawMax,
                         latestValue: values[values.length - 1],
@@ -3613,10 +3469,9 @@
                 };
 
                 const heroHistoryChart = computed(() => {
-                    const d30 = heroHistoryData.value.history_30d || [];
                     const raw = heroHistoryRange.value === '30d'
-                        ? d30
-                        : (heroHistoryRange.value === '7d' ? d30.slice(-7) : (heroHistoryData.value.history_24h || []));
+                        ? (heroHistoryData.value.history_30d || [])
+                        : (heroHistoryData.value.history_24h || []);
                     return buildHistoryChart(raw, heroHistoryRange.value, heroHistoryHoverIndex.value, 560, 148);
                 });
 
@@ -3650,10 +3505,9 @@
                 };
 
                 const historyChart = computed(() => {
-                    const d30 = historyData.value.history_30d || [];
                     const raw = historyRange.value === '30d'
-                        ? d30
-                        : (historyRange.value === '7d' ? d30.slice(-7) : (historyData.value.history_24h || []));
+                        ? (historyData.value.history_30d || [])
+                        : (historyData.value.history_24h || []);
                     return buildHistoryChart(raw, historyRange.value, historyHoverIndex.value, 640, 220);
                 });
 
@@ -3675,14 +3529,14 @@
                 });
 
                 const settingsItems = [
-                    { key: 'protection', label: '流量保护', group: 'operations', icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>' },
-                    { key: 'runtime', label: '运行与费用', group: 'operations', icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>' },
-                    { key: 'ddns', label: '域名解析', group: 'operations', icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>' },
-                    { key: 'notifications', label: '通知中心', group: 'operations', icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>' },
-                    { key: 'appearance', label: '外观设置', group: 'maintenance', icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>' },
-                    { key: 'security', label: '登录安全', group: 'maintenance', icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' },
-                    { key: 'backup', label: '备份恢复', group: 'maintenance', icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>' },
-                    { key: 'about', label: '关于', group: 'maintenance', icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6"/><path d="M12 7.2h.01"/></svg>' }
+                    { key: 'protection', label: '流量保护', group: 'operations' },
+                    { key: 'runtime', label: '运行与费用', group: 'operations' },
+                    { key: 'ddns', label: '域名解析', group: 'operations' },
+                    { key: 'notifications', label: '通知中心', group: 'operations' },
+                    { key: 'appearance', label: '外观设置', group: 'maintenance' },
+                    { key: 'security', label: '登录安全', group: 'maintenance' },
+                    { key: 'backup', label: '备份恢复', group: 'maintenance' },
+                    { key: 'about', label: '关于', group: 'maintenance' }
                 ];
                 const settingsGroups = [
                     { key: 'operations', label: '实例与自动化', items: settingsItems.filter(item => item.group === 'operations') },
@@ -4673,13 +4527,17 @@
                     }
                 };
 
-                const refreshEipProfile = async () => {
-                    if (!eipSwapTarget.value) return;
+                const openEipSwapModal = async (inst) => {
+                    if (!inst) return;
+                    eipSwapTarget.value = inst;
+                    eipSwapProfile.value = null;
+                    eipSwapKeepOld.value = true;
                     eipSwapInspecting.value = true;
+                    showEipSwapModal.value = true;
                     try {
                         const res = await fetch('index.php?action=inspect_eip', {
                             method: 'POST',
-                            body: JSON.stringify({ accountId: eipSwapTarget.value.id })
+                            body: JSON.stringify({ accountId: inst.id })
                         });
                         const data = await res.json();
                         if (res.ok && data.success) {
@@ -4690,16 +4548,6 @@
                     } finally {
                         eipSwapInspecting.value = false;
                     }
-                };
-
-                const openEipSwapModal = async (inst) => {
-                    if (!inst) return;
-                    eipSwapTarget.value = inst;
-                    eipSwapProfile.value = null;
-                    eipSwapChecked.value = true;
-                    eipSwapKeepOld.value = true;
-                    showEipSwapModal.value = true;
-                    await refreshEipProfile();
                 };
 
                 const closeEipSwapModal = () => {
@@ -6157,7 +6005,6 @@
                     eipSwapTarget,
                     eipSwapProfile,
                     eipSwapInspecting,
-                    eipSwapChecked,
                     eipSwapKeepOld,
                     eipSwapExecuting,
                     showWindowModal,
@@ -6244,7 +6091,6 @@
                     revokeApiKey,
                     runRemoteBackupNow,
                     openEipSwapModal,
-                    refreshEipProfile,
                     closeEipSwapModal,
                     executeEipSwap,
                     confirmEipSwapAction,

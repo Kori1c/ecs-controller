@@ -55,8 +55,4 @@ test('template includes theme switcher, privacy toggle, Top-Nav, Hero Bento, uni
     assert.ok(template.includes('openWindowModal') && template.includes('save_instance_window'), 'instances should expose per-instance run window modal');
     assert.ok(template.includes('createNewApiKey') && template.includes('/api/v1/widget/summary'), 'security settings should expose read-only API keys');
     assert.ok(template.includes('runRemoteBackupNow') && template.includes('RemoteBackup'), 'backup settings should expose scheduled remote backup');
-    assert.ok(template.includes('hero-forecast-banner') && template.includes("heroHistoryRange = '7d'"), 'hero should display forecast banner and 7d range');
-    assert.ok(template.includes('eip-profile-grid') && template.includes('refreshEipProfile'), 'EIP swap modal should use 3-column profile grid');
-    assert.ok(template.includes('inst-swap-bar') && template.includes('inst-dns-pill'), 'instance cards should show inline DNS pills and pending swap action bar');
-    assert.ok(css.includes('.eip-profile-grid') && css.includes('.hero-forecast-banner'), 'CSS should define 3-col EIP grid and forecast banner styles');
 });
