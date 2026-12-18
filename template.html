@@ -2976,7 +2976,6 @@
                 const backupBusy = ref(false);
 
                 const statusFilter = ref({ account: '', region: '', status: '', search: '' });
-                const manageFilter = ref({ account: '', region: '', status: '', search: '' });
                 const heroPoolFilter = ref('');
                 const heroHistoryAccountId = ref(0);
                 const heroHistoryRange = ref('24h');
@@ -3001,7 +3000,6 @@
                 };
 
                 const getSiteTypeLabel = (siteType) => siteType === 'international' ? '国际站' : '中国站';
-                const formatTrafficUsage = (value) => Number(value || 0).toFixed(2).replace(/\.00$/, '');
                 const {
                     itemLabels: billingItemLabels,
                     usagePresentation: billingUsagePresentation
@@ -3511,23 +3509,6 @@
                     return buildHistoryChart(raw, historyRange.value, historyHoverIndex.value, 640, 220);
                 });
 
-                const filteredManagedInstances = computed(() => {
-                    const search = manageFilter.value.search.trim().toLowerCase();
-                    return allInstances.value.filter((item) => {
-                        if (manageFilter.value.account && item.groupKey !== manageFilter.value.account) return false;
-                        if (manageFilter.value.region && item.regionId !== manageFilter.value.region) return false;
-                        if (manageFilter.value.status && item.instanceStatus !== manageFilter.value.status) return false;
-                        if (!search) return true;
-
-                        return [
-                            item.remark,
-                            item.instanceName,
-                            item.instanceId,
-                            item.accountLabel
-                        ].some((field) => (field || '').toLowerCase().includes(search));
-                    });
-                });
-
                 const settingsItems = [
                     { key: 'protection', label: '流量保护', group: 'operations' },
                     { key: 'runtime', label: '运行与费用', group: 'operations' },
@@ -3577,11 +3558,6 @@
                     }
 
                     return items;
-                });
-
-                const activeMenuLabel = computed(() => {
-                    const found = menuItems.value.find((item) => item.key === currentMenu.value);
-                    return found ? found.label : '实例总览';
                 });
 
                 const normalizeConfig = (payload) => {
@@ -4122,8 +4098,6 @@
                     onUnauthorized: () => { isAdmin.value = false; },
                     onReset: () => Vue.nextTick(() => { if (logViewport.value) logViewport.value.scrollTop = 0; })
                 });
-                const fetchLogs = () => logView.refresh();
-                const clearLogs = () => logView.clearSelected();
                 const startLogPolling = () => logView.start();
                 const stopLogPolling = () => logView.stop();
 
@@ -5687,8 +5661,6 @@
                     Unknown: '未知'
                 }[status] || '未知');
 
-                const logTypeLabel = ECSLogView.levelLabel;
-
                 const reloadPage = () => {
                     persistNavigationState();
                     window.location.reload();
@@ -5868,11 +5840,9 @@
 
                 return {
                     aliyunRegions,
-                    allInstances,
                     config,
                     updateInfo,
                     updateState,
-                    updateReloadPending,
                     updateScreenVisible,
                     updateScreenProgress,
                     updateScreenWaiting,
@@ -5881,7 +5851,6 @@
                     hasVersionUpdate,
                     appBrandName,
                     brandLogoUrl,
-                    activeMenuLabel,
                     themeMode,
                     themeModeLabel,
                     setThemeMode,
@@ -5934,22 +5903,16 @@
                     selectedBillingDate,
                     selectedBillingDay,
                     showBillingDetailsModal,
-                    accountSyncResults,
-                    accountSyncStates,
-                    fetchingAllInstances,
                     syncingInstances,
-                    filteredManagedInstances,
                     filteredStatusInstances,
                     initialized,
                     initialWorkspaceLoading,
                     isAdmin,
                     loading,
                     loadingCheckInit,
-                    logAutoRefresh,
                     logView,
                     logViewport,
                     menuItems,
-                    settingsItems,
                     settingsGroups,
                     settingsDirty,
                     passkeyAvailable,
@@ -5958,7 +5921,6 @@
                     passkeySupported,
                     passkeySupportHint,
                     passkeyBusy,
-                    manageFilter,
                     accountOptions,
                     passwordInput,
                     reloadPage,
@@ -6026,7 +5988,6 @@
                     formatPublicBandwidth,
                     formatPercent,
                     formatTrafficValue,
-                    formatTrafficUsage,
                     diskUnitText,
                     diskCategoryText,
                     hasTrafficIssue,
@@ -6056,7 +6017,6 @@
                     testAccountDraft,
                     statusClass,
                     statusText,
-                    logTypeLabel,
                     syncAccount,
                     toasts,
                     getRegionName,
@@ -6070,7 +6030,6 @@
                     syncCloudInstances,
                     refreshInstanceCard,
                     controlInstance,
-                    replaceInstanceIp,
                     deleteInstance,
                     removeAccountRow,
                     saveConfig,
@@ -6082,11 +6041,9 @@
                     sendTestTelegram,
                     sendTestBark,
                     sendTestWebhook,
-                    fetchDnsBindings,
                     addDnsBinding,
                     removeDnsBinding,
                     syncAllDnsBindingsNow,
-                    fetchApiKeys,
                     createNewApiKey,
                     revokeApiKey,
                     runRemoteBackupNow,
@@ -6099,11 +6056,7 @@
                     openWindowModal,
                     closeWindowModal,
                     saveWindowModal,
-                    fetchLogs,
-                    clearLogs,
-                    checkForUpdates,
                     handleUpdateAction,
-                    startOnlineUpdate,
                     reloadBillingDetails
                 };
             }

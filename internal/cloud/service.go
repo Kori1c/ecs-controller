@@ -272,10 +272,6 @@ func (s *Service) DescribeAvailableZones(ctx context.Context, region, instanceTy
 	return out, nil
 }
 
-func (s *Service) DescribeImagesWithArchitecture(ctx context.Context, region, osKey, architecture string) ([]map[string]any, error) {
-	return s.describeImages(ctx, region, osKey, architecture)
-}
-
 func (s *Service) GetSystemDiskOptions(ctx context.Context, region, zone, instanceType string) ([]map[string]any, error) {
 	result, err := s.ECS.Call(ctx, "DescribeAvailableResource", map[string]string{"RegionId": region, "ZoneId": zone, "DestinationResource": "SystemDisk", "InstanceType": instanceType, "InstanceChargeType": "PostPaid", "SpotStrategy": "NoSpot", "NetworkCategory": "vpc", "IoOptimized": "optimized"})
 	if err != nil {

@@ -25,17 +25,9 @@ func NewCloudflareClient(token, zoneID, zoneName string) *CloudflareClient {
 	return &CloudflareClient{Token: strings.TrimSpace(token), ZoneID: strings.TrimSpace(zoneID), ZoneName: normalizeDomain(zoneName), BaseURL: "https://api.cloudflare.com/client/v4", HTTPClient: &http.Client{Timeout: 15 * time.Second}}
 }
 
-func CloudflareUpdate(ctx context.Context, token, zoneID, name, address string, proxied bool) error {
-	return CloudflareUpdateRecord(ctx, token, zoneID, "", name, address, proxied)
-}
-
 func CloudflareUpdateRecord(ctx context.Context, token, zoneID, zoneName, name, address string, proxied bool) error {
 	client := NewCloudflareClient(token, zoneID, zoneName)
 	return client.Update(ctx, name, address, proxied)
-}
-
-func CloudflareDelete(ctx context.Context, token, zoneID, name string) error {
-	return CloudflareDeleteRecord(ctx, token, zoneID, "", name)
 }
 
 func CloudflareDeleteRecord(ctx context.Context, token, zoneID, zoneName, name string) error {

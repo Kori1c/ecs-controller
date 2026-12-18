@@ -17,10 +17,10 @@ test('dead echarts bundle is removed and Google Fonts external links are gone', 
     assert.ok(!template.includes('<style>'));
 });
 
-test('CSS defines refined dark tokens, privacy mask, KPI strip, and nowrap summary labels', () => {
+test('CSS defines refined dark tokens, privacy mask, Hero Bento, and nowrap summary labels', () => {
     assert.ok(css.includes('--canvas: #090d12'));
     assert.ok(css.includes('[data-privacy="masked"] .privacy-sensitive'));
-    assert.ok(css.includes('.kpi-grid'));
+    assert.ok(css.includes('.hero-bento'));
     assert.match(css, /\.summary-list div > span\s*\{[^}]*white-space:\s*nowrap/);
     assert.ok(css.includes('.history-svg'));
 });

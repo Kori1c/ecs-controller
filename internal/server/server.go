@@ -2433,13 +2433,6 @@ func rawRemoteIP(r *http.Request) string {
 	}
 	return r.RemoteAddr
 }
-func expectedOrigin(r *http.Request) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host
-}
 
 func sameOriginHost(origin, requestHost string) bool {
 	origin = strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
@@ -2486,12 +2479,6 @@ func numberFloat(v any) float64 {
 		return parsed
 	}
 	return 0
-}
-func mapPercent(used, total float64) float64 {
-	if total <= 0 {
-		return 0
-	}
-	return used / total * 100
 }
 func maxFloat(value, floor float64) float64 {
 	if value < floor {

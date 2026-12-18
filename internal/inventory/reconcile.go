@@ -283,14 +283,6 @@ func purgeIfGone(ctx context.Context, st *store.Store, account app.Account, grou
 	return true, nil
 }
 
-func sameInstance(left, right app.Account) bool {
-	if left.RegionID != right.RegionID || left.InstanceID != right.InstanceID {
-		return false
-	}
-	return (left.GroupKey != "" && right.GroupKey != "" && left.GroupKey == right.GroupKey) ||
-		(left.AccessKeyID != "" && left.AccessKeyID == right.AccessKeyID)
-}
-
 func instanceKey(account app.Account) string {
 	identity := account.AccessKeyID
 	if identity == "" {
@@ -316,11 +308,6 @@ func confirmMissing(ctx context.Context, client cloud.Client, region, instanceID
 	// A successful response is authoritative even if the instance was absent
 	// from the full list due to a provider-side list inconsistency.
 	return false, nil
-}
-
-func sameGroup(account app.Account, group app.AccountGroup) bool {
-	return (account.GroupKey != "" && group.GroupKey != "" && account.GroupKey == group.GroupKey) ||
-		(account.AccessKeyID != "" && account.AccessKeyID == group.AccessKeyID && account.RegionID == group.RegionID)
 }
 
 // ownedByGroup reports whether this group's cloud inventory is authoritative

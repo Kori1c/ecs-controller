@@ -146,24 +146,3 @@ type EcsTask struct {
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 }
-
-type EcsPreview struct {
-	Account           map[string]any `json:"account"`
-	RegionID          string         `json:"regionId"`
-	ZoneID            string         `json:"zoneId"`
-	InstanceType      string         `json:"instanceType"`
-	InstanceName      string         `json:"instanceName"`
-	OSKey             string         `json:"osKey"`
-	OSLabel           string         `json:"osLabel"`
-	ImageID           string         `json:"imageId"`
-	LoginUser         string         `json:"loginUser"`
-	LoginPort         int            `json:"loginPort"`
-	ClientCIDR        string         `json:"clientCidrIp"`
-	InternetBandwidth int            `json:"internetMaxBandwidthOut"`
-	PublicIPMode      string         `json:"publicIpMode"`
-	PublicIPModeLabel string         `json:"publicIpModeLabel"`
-	SystemDisk        map[string]any `json:"systemDisk"`
-	Network           map[string]any `json:"network"`
-	Pricing           map[string]any `json:"pricing"`
-	Warnings          []string       `json:"warnings"`
-}
