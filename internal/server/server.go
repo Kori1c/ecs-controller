@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -41,18 +42,81 @@ type Server struct {
 	mu            sync.Mutex
 	updateMu      sync.Mutex
 	backupMu      sync.Mutex
-	previews      map[string]map[string]any
-	imageChecker  func(context.Context, string) (bool, string, error)
-	githubAPIBase string
+	previews       map[string]map[string]any
+	imageChecker   func(context.Context, string) (bool, string, error)
+	githubAPIBase  string
+	trustedProxies []*net.IPNet
 }
 
 func New(st *store.Store, dataDir, templatePath, setupToken string, client cloud.Client) *Server {
 	setupToken = strings.TrimSpace(setupToken)
-	if setupToken == "" {
+	if setupToken == "" && (st == nil || !st.IsInitialized()) {
 		setupToken = randomToken(24)
 		log.Printf("ECS_SETUP_TOKEN 未设置，本次初始化 token: %s", setupToken)
 	}
-	return &Server{Store: st, DataDir: dataDir, Template: templatePath, SetupToken: setupToken, Cloud: client, Log: log.Default(), previews: map[string]map[string]any{}}
+	srv := &Server{Store: st, DataDir: dataDir, Template: templatePath, SetupToken: setupToken, Cloud: client, Log: log.Default(), previews: map[string]map[string]any{}}
+	srv.SetTrustedProxies("127.0.0.1/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")
+	return srv
+}
+
+func (s *Server) SetTrustedProxies(raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	if strings.EqualFold(raw, "none") || strings.EqualFold(raw, "off") {
+		s.trustedProxies = nil
+		return
+	}
+	var nets []*net.IPNet
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, cidr, err := net.ParseCIDR(entry); err == nil {
+				nets = append(nets, cidr)
+			}
+			continue
+		}
+		if ip := net.ParseIP(entry); ip != nil {
+			bits := 128
+			if v4 := ip.To4(); v4 != nil {
+				ip = v4
+				bits = 32
+			}
+			nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	s.trustedProxies = nets
+}
+
+func (s *Server) isTrustedProxy(r *http.Request) bool {
+	ip := net.ParseIP(rawRemoteIP(r))
+	if ip == nil {
+		return false
+	}
+	for _, cidr := range s.trustedProxies {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) remoteIP(r *http.Request) string {
+	if s.isTrustedProxy(r) {
+		for _, header := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
+			if raw := strings.TrimSpace(r.Header.Get(header)); raw != "" {
+				first := strings.TrimSpace(strings.Split(raw, ",")[0])
+				if ip := net.ParseIP(first); ip != nil {
+					return ip.String()
+				}
+			}
+		}
+	}
+	return rawRemoteIP(r)
 }
 
 type gzipResponseWriter struct {
@@ -116,6 +180,10 @@ func gzipHandler(next http.Handler) http.Handler {
 func (s *Server) Handler() http.Handler { return gzipHandler(http.HandlerFunc(s.handle)) }
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
 	if r.URL.Path == "/healthz" {
 		s.json(w, 200, map[string]any{"ok": true, "initialized": s.Store.IsInitialized()})
 		return
@@ -157,7 +225,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	case "passkey_login_finish":
 		s.passkeyLoginFinish(w, r)
 	case "brand_logo":
-		s.brandLogo(w)
+		s.brandLogo(w, r)
 	default:
 		if !s.authenticated(r) {
 			s.error(w, http.StatusForbidden, "请先登录后再操作")
@@ -200,7 +268,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusForbidden, "系统已完成初始化")
 		return
 	}
-	if strings.TrimSpace(r.Header.Get("X-Setup-Token")) != s.SetupToken {
+	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(r.Header.Get("X-Setup-Token"))), []byte(s.SetupToken)) != 1 {
 		s.error(w, http.StatusForbidden, "初始化 token 无效")
 		return
 	}
@@ -237,7 +305,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusForbidden, "密码登录已关闭，请使用 Passkey 登录")
 		return
 	}
-	ip := remoteIP(r)
+	ip := s.remoteIP(r)
 	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 {
 		s.error(w, 429, "登录尝试过于频繁")
 		return
@@ -266,7 +334,7 @@ func (s *Server) checkLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.json(w, 200, map[string]any{"logged_in": ok, "csrf_token": csrf})
 }
-func (s *Server) brandLogo(w http.ResponseWriter) {
+func (s *Server) brandLogo(w http.ResponseWriter, r *http.Request) {
 	for _, ext := range []string{"png", "jpg", "webp"} {
 		p := filepath.Join(s.DataDir, "brand-logo."+ext)
 		if st, err := os.Stat(p); err == nil && st.Size() <= 2<<20 {
@@ -281,7 +349,7 @@ func (s *Server) brandLogo(w http.ResponseWriter) {
 			return
 		}
 	}
-	http.NotFound(w, nil)
+	http.NotFound(w, r)
 }
 
 func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, action string) {
@@ -1076,7 +1144,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 		data["zoneId"] = "待由云 API 选择"
 	}
 	if stringValue(data["clientCidrIp"]) == "" {
-		ip := remoteIP(r)
+		ip := s.remoteIP(r)
 		if ip == "" || ip == "::1" {
 			ip = "127.0.0.1"
 		}
@@ -1184,8 +1252,14 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 		imageID = stringValue(data["imageId"])
 	}
 	data["zoneId"], data["imageId"], data["systemDiskCategory"], data["systemDiskSize"] = stringValue(data["zoneId"]), imageID, diskCategory, diskSize
-	data["_previewCreatedAt"] = time.Now().Unix()
+	nowUnix := time.Now().Unix()
+	data["_previewCreatedAt"] = nowUnix
 	s.mu.Lock()
+	for k, v := range s.previews {
+		if ts := int64(numberFloat(v["_previewCreatedAt"])); ts <= 0 || nowUnix-ts > 15*60 {
+			delete(s.previews, k)
+		}
+	}
 	s.previews[id] = data
 	s.mu.Unlock()
 	minDisk, maxDisk := number(data["systemDiskMin"], 20), number(data["systemDiskMax"], 32768)
@@ -1893,7 +1967,7 @@ func (s *Server) createSession(w http.ResponseWriter) {
 }
 func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 	csrf, ok := s.session(r)
-	if !ok || csrf == "" || r.Header.Get("X-CSRF-Token") != csrf {
+	if !ok || csrf == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(csrf)) != 1 {
 		s.error(w, 403, "CSRF token 无效")
 		return false
 	}
@@ -2100,7 +2174,7 @@ func cookieID(r *http.Request) string {
 	}
 	return c.Value
 }
-func remoteIP(r *http.Request) string {
+func rawRemoteIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err == nil {
 		return host

@@ -90,4 +90,4 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 cd "$project_dir"
-exec ./deploy.sh "${deploy_args[@]}"
+exec ./deploy.sh ${deploy_args[@]+"${deploy_args[@]}"}

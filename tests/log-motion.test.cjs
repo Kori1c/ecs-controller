@@ -86,10 +86,11 @@ test('reduced motion skips JavaScript animations and cancels active transitions'
 
 test('motion markup is scoped to logs and global reduced-motion styles remain present', () => {
     const template = fs.readFileSync(path.join(__dirname, '../template.html'), 'utf8');
+    const css = fs.readFileSync(path.join(__dirname, '../static/app.css'), 'utf8');
     assert.ok(template.includes('directives: { logMotion: ECSLogMotion.directive }'));
     assert.ok(template.includes('v-log-motion="{ key: logView.motionKey, busy: logView.state.loading }"'));
     assert.ok(template.includes('<transition name="logs-menu">'));
     assert.ok(template.includes('data-log-key="row.key"'));
-    assert.ok(template.includes('prefers-reduced-motion: reduce'));
+    assert.ok(css.includes('prefers-reduced-motion: reduce'));
     assert.ok(template.includes('logView.state.loadingMore ? \'加载中\''));
 });

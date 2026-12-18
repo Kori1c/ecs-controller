@@ -32,6 +32,22 @@ func cmsTrafficErrorMessage(err error) string {
 	return "CMS 实例流量暂不可用: " + err.Error()
 }
 
+func (w *Worker) runDailyMaintenance(now time.Time) {
+	maintenanceDay := now.Format("2006-01-02")
+	if w.Store.GetSetting("maintenance_day", "") != maintenanceDay {
+		if err := w.Store.PruneMaintenance(now); err != nil {
+			w.Store.AddLog("warning", "数据库历史清理失败: "+err.Error())
+		}
+		_ = w.Store.SetSetting("maintenance_day", maintenanceDay)
+	}
+	if now.Hour() == 4 && w.Store.GetSetting("vacuum_day", "") != maintenanceDay {
+		if err := w.Store.Vacuum(); err != nil {
+			w.Store.AddLog("warning", "数据库 VACUUM 失败: "+err.Error())
+		}
+		_ = w.Store.SetSetting("vacuum_day", maintenanceDay)
+	}
+}
+
 func (w *Worker) Monitor(ctx context.Context, interval time.Duration) {
 	if interval < 30*time.Second {
 		interval = 30 * time.Second
@@ -48,18 +64,7 @@ func (w *Worker) Monitor(ctx context.Context, interval time.Duration) {
 			if err := w.Store.ResetMonthlyTraffic(); err != nil {
 				w.Store.AddLog("warning", "月度流量状态重置失败: "+err.Error())
 			}
-			maintenanceDay := now.Format("2006-01-02")
-			if w.Store.GetSetting("maintenance_day", "") != maintenanceDay {
-				if err := w.Store.PruneMaintenance(now); err != nil {
-					w.Store.AddLog("warning", "数据库历史清理失败: "+err.Error())
-				}
-				if now.Hour() == 4 {
-					if err := w.Store.Vacuum(); err != nil {
-						w.Store.AddLog("warning", "数据库 VACUUM 失败: "+err.Error())
-					}
-				}
-				_ = w.Store.SetSetting("maintenance_day", maintenanceDay)
-			}
+			w.runDailyMaintenance(now)
 			w.reconcileCloudInventory(ctx, now)
 			accounts, err := w.Store.LoadAccounts(false)
 			if err != nil {

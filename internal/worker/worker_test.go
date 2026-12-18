@@ -762,3 +762,29 @@ func TestOrphanRowsOutsideGroupsArePurged(t *testing.T) {
 		t.Fatalf("orphaned instance survived reconciliation: %#v", rows)
 	}
 }
+
+func TestRunDailyMaintenanceSeparatesPruneAndVacuumDay(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	w := &Worker{Store: s}
+	midnight := time.Date(2026, 8, 31, 0, 5, 0, 0, time.Local)
+	w.runDailyMaintenance(midnight)
+
+	if got := s.GetSetting("maintenance_day", ""); got != "2026-08-31" {
+		t.Fatalf("maintenance_day=%q, want 2026-08-31", got)
+	}
+	if got := s.GetSetting("vacuum_day", ""); got != "" {
+		t.Fatalf("vacuum_day=%q, want empty before 04:00", got)
+	}
+
+	fourAM := time.Date(2026, 8, 31, 4, 5, 0, 0, time.Local)
+	w.runDailyMaintenance(fourAM)
+
+	if got := s.GetSetting("vacuum_day", ""); got != "2026-08-31" {
+		t.Fatalf("vacuum_day=%q, want 2026-08-31 at 04:05", got)
+	}
+}

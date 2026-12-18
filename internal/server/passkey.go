@@ -53,16 +53,15 @@ func (s *Server) passkeyUser() (*adminPasskeyUser, error) {
 }
 
 func (s *Server) passkeyWebAuthn(r *http.Request) (*webauthn.WebAuthn, error) {
-	host := forwardedHost(r)
+	host := s.forwardedHost(r)
 	if host == "" {
 		return nil, fmt.Errorf("WebAuthn 请求缺少主机名")
 	}
 
-	// Use the browser-facing host and protocol forwarded by the reverse proxy.
-	// This keeps normal deployments configuration-free while preserving the
-	// exact origin required by WebAuthn's client-data validation.
+	// Use the browser-facing host and protocol forwarded by a trusted reverse
+	// proxy. Direct peers cannot spoof forwarded headers.
 	rpID := hostWithoutPort(host)
-	origins := []string{requestOrigin(r, host)}
+	origins := []string{s.requestOrigin(r, host)}
 
 	return webauthn.New(&webauthn.Config{
 		RPDisplayName: "ECS 控制台",
@@ -189,7 +188,7 @@ func (s *Server) passkeyLoginStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
-	ip := remoteIP(r)
+	ip := s.remoteIP(r)
 	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 {
 		s.error(w, http.StatusTooManyRequests, "登录尝试过于频繁")
 		return
@@ -296,17 +295,21 @@ func passkeyConfigError(err error) string {
 	return "Passkey 服务暂不可用，请稍后重试"
 }
 
-func forwardedHost(r *http.Request) string {
-	host := firstForwardedValue(r.Header.Get("X-Forwarded-Host"))
-	if host == "" {
-		host = r.Host
+func (s *Server) forwardedHost(r *http.Request) string {
+	if s.isTrustedProxy(r) {
+		if host := firstForwardedValue(r.Header.Get("X-Forwarded-Host")); host != "" {
+			return strings.TrimSpace(host)
+		}
 	}
-	return strings.TrimSpace(host)
+	return strings.TrimSpace(r.Host)
 }
 
-func requestOrigin(r *http.Request, host string) string {
-	scheme := firstForwardedValue(r.Header.Get("X-Forwarded-Proto"))
-	if scheme == "" {
+func (s *Server) requestOrigin(r *http.Request, host string) string {
+	scheme := ""
+	if s.isTrustedProxy(r) {
+		scheme = strings.ToLower(firstForwardedValue(r.Header.Get("X-Forwarded-Proto")))
+	}
+	if scheme != "http" && scheme != "https" {
 		scheme = "http"
 		if r.TLS != nil {
 			scheme = "https"

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -46,6 +47,7 @@ func main() {
 	srv := server.New(st, dataDir, filepath.Join(root, "template.html"), os.Getenv("ECS_SETUP_TOKEN"), client)
 	srv.CookieSecure = env("ECS_COOKIE_SECURE", "0") == "1" || strings.EqualFold(env("ECS_COOKIE_SECURE", "0"), "true")
 	srv.UpdateDir = env("ECS_UPDATE_DIR", "")
+	srv.SetTrustedProxies(os.Getenv("ECS_TRUSTED_PROXIES"))
 	srv.CloudFactory = func(group app.Account) cloud.Client {
 		return cloud.NewRPCService(group.AccessKeyID, group.AccessKeySecret, group.RegionID)
 	}
@@ -54,9 +56,17 @@ func main() {
 	w := &worker.Worker{Store: st, Cloud: client, CloudFactory: func(group app.AccountGroup) cloud.Client {
 		return cloud.NewRPCService(group.AccessKeyID, group.AccessKeySecret, group.RegionID)
 	}, Log: log.Default()}
-	go w.Run(ctx)
-	go w.Monitor(ctx, time.Duration(numberEnv("ECS_MONITOR_INTERVAL", 60))*time.Second)
-	go w.TelegramControl(ctx)
+	var workers sync.WaitGroup
+	startWorker := func(fn func(context.Context)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			fn(ctx)
+		}()
+	}
+	startWorker(w.Run)
+	startWorker(func(c context.Context) { w.Monitor(c, time.Duration(numberEnv("ECS_MONITOR_INTERVAL", 60))*time.Second) })
+	startWorker(w.TelegramControl)
 
 	addr := env("ECS_HTTP_ADDR", ":8080")
 	httpServer := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
@@ -69,6 +79,17 @@ func main() {
 	log.Printf("ecs-controller listening on %s", addr)
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
+	}
+	stop()
+	waitDone := make(chan struct{})
+	go func() {
+		workers.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(10 * time.Second):
+		log.Printf("后台任务在 10 秒内未完全退出，强制结束")
 	}
 }
 

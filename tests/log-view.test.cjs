@@ -84,11 +84,12 @@ test('flattening preserves normal rows and independently expanded groups', () =>
 
 test('template renders heartbeat details in the shared grid, not a nested list', () => {
     const template = fs.readFileSync(path.join(__dirname, '../template.html'), 'utf8');
+    const css = fs.readFileSync(path.join(__dirname, '../static/app.css'), 'utf8');
     assert.ok(template.includes('v-for="row in logView.displayRows"'));
     assert.ok(!template.includes('log-group-entries'));
-    assert.ok(template.includes('grid-template-columns: var(--logs-columns)'));
-    assert.ok(template.includes('scrollbar-width: thin'));
-    const styles = template.slice(template.indexOf('.logs-panel {'), template.indexOf('.desktop-visible {'));
+    assert.ok(css.includes('grid-template-columns: var(--logs-columns)'));
+    assert.ok(css.includes('scrollbar-width: thin'));
+    const styles = css.slice(css.indexOf('.logs-panel {'), css.indexOf('.desktop-visible {'));
     assert.ok(!styles.includes('scrollbar-width: none'));
     const scroll = styles.match(/\.logs-scroll\s*\{([^}]+)\}/)[1];
     assert.match(scroll, /overflow: auto/);

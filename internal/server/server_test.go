@@ -398,6 +398,7 @@ func TestPasskeyWebAuthnUsesForwardedBrowserOrigin(t *testing.T) {
 	srv := New(st, t.TempDir(), "", "setup-token", nil)
 
 	req := httptest.NewRequest(http.MethodPost, "https://internal:8080/index.php?action=passkey_login_start", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
 	req.Host = "internal:8080"
 	req.Header.Set("X-Forwarded-Host", "console.example.com")
 	req.Header.Set("X-Forwarded-Proto", "https")
@@ -410,6 +411,31 @@ func TestPasskeyWebAuthnUsesForwardedBrowserOrigin(t *testing.T) {
 	}
 	if len(wa.Config.RPOrigins) != 1 || wa.Config.RPOrigins[0] != "https://console.example.com" {
 		t.Fatalf("RP origins=%#v, want https://console.example.com", wa.Config.RPOrigins)
+	}
+}
+
+func TestPasskeyWebAuthnIgnoresForwardedHeadersFromUntrustedPeer(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv := New(st, t.TempDir(), "", "setup-token", nil)
+
+	req := httptest.NewRequest(http.MethodPost, "http://console.internal:8080/index.php?action=passkey_login_start", nil)
+	req.RemoteAddr = "198.51.100.10:54321"
+	req.Host = "console.internal:8080"
+	req.Header.Set("X-Forwarded-Host", "evil.example.com")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	wa, err := srv.passkeyWebAuthn(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wa.Config.RPID != "console.internal" {
+		t.Fatalf("RP ID=%q, want console.internal", wa.Config.RPID)
+	}
+	if len(wa.Config.RPOrigins) != 1 || wa.Config.RPOrigins[0] != "http://console.internal:8080" {
+		t.Fatalf("RP origins=%#v, want http://console.internal:8080", wa.Config.RPOrigins)
 	}
 }
 
@@ -1235,4 +1261,105 @@ func postJSON(t *testing.T, client *http.Client, endpoint string, value map[stri
 		t.Fatal(err)
 	}
 	return resp
+}
+
+func TestTrustedProxyRemoteIPAndLoginRateLimit(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetAdminPassword("admin1234"); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(st, t.TempDir(), "", "setup-token", nil)
+
+	// Trusted proxy respects X-Forwarded-For per real client.
+	trustedReq := httptest.NewRequest(http.MethodPost, "/index.php?action=login", nil)
+	trustedReq.RemoteAddr = "127.0.0.1:4321"
+	trustedReq.Header.Set("X-Forwarded-For", "203.0.113.5, 127.0.0.1")
+	if got := srv.remoteIP(trustedReq); got != "203.0.113.5" {
+		t.Fatalf("trusted remoteIP=%q, want 203.0.113.5", got)
+	}
+
+	// Untrusted peer cannot spoof X-Forwarded-For.
+	untrustedReq := httptest.NewRequest(http.MethodPost, "/index.php?action=login", nil)
+	untrustedReq.RemoteAddr = "198.51.100.77:9999"
+	untrustedReq.Header.Set("X-Forwarded-For", "203.0.113.5")
+	if got := srv.remoteIP(untrustedReq); got != "198.51.100.77" {
+		t.Fatalf("untrusted remoteIP=%q, want 198.51.100.77", got)
+	}
+
+	// 10 failed logins from one forwarded client do not lock out another client behind the same proxy.
+	for i := 0; i < 10; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/index.php?action=login", strings.NewReader(`{"password":"wrong"}`))
+		req.RemoteAddr = "127.0.0.1:4321"
+		req.Header.Set("X-Forwarded-For", "203.0.113.5")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+	}
+	blocked := httptest.NewRequest(http.MethodPost, "/index.php?action=login", strings.NewReader(`{"password":"admin1234"}`))
+	blocked.RemoteAddr = "127.0.0.1:4321"
+	blocked.Header.Set("X-Forwarded-For", "203.0.113.5")
+	blockedRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(blockedRec, blocked)
+	if blockedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("attacker status=%d, want 429", blockedRec.Code)
+	}
+
+	other := httptest.NewRequest(http.MethodPost, "/index.php?action=login", strings.NewReader(`{"password":"admin1234"}`))
+	other.RemoteAddr = "127.0.0.1:4321"
+	other.Header.Set("X-Forwarded-For", "203.0.113.99")
+	otherRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(otherRec, other)
+	if otherRec.Code != http.StatusOK {
+		t.Fatalf("other user status=%d, want 200", otherRec.Code)
+	}
+}
+
+func TestSecurityHeadersAndInitializedSetupTokenSuppression(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if err := st.SetAdminPassword("admin1234"); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(st, t.TempDir(), "", "", nil)
+	if srv.SetupToken != "" {
+		t.Fatalf("SetupToken=%q, want empty when store is already initialized", srv.SetupToken)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("missing security headers: %#v", rec.Header())
+	}
+}
+
+func TestPreviewPrunesExpiredEntries(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SaveGroups([]app.AccountGroup{{GroupKey: "g", AccessKeyID: "ak", AccessKeySecret: "sk", RegionID: "cn-hongkong", MaxTraffic: 200}}); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(st, t.TempDir(), "", "setup-token", nil)
+	srv.CloudFactory = func(app.Account) cloud.Client { return &fakePreflightClient{} }
+	srv.previews["expired-id"] = map[string]any{"_previewCreatedAt": float64(time.Now().Add(-20 * time.Minute).Unix())}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/index.php?action=preview_ecs_create", nil)
+	srv.preview(rec, req, map[string]any{"accountGroupKey": "g", "instanceType": "ecs.test", "zoneId": "zone-a", "systemDiskCategory": "cloud_essd_entry"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, exists := srv.previews["expired-id"]; exists {
+		t.Fatal("expired preview entry was not pruned")
+	}
 }
