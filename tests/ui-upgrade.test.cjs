@@ -45,4 +45,7 @@ test('template includes theme switcher, privacy toggle, Top-Nav, Hero Bento, uni
     assert.ok(template.includes('historyChart'));
     assert.ok(!/<app-select\b(?:[^"'>]|"[^"]*"|'[^']*')*\/>/.test(template), 'self-closing app-select breaks HTML5 DOM parsing');
     assert.ok(!/<time-picker\b(?:[^"'>]|"[^"]*"|'[^']*')*\/>/.test(template), 'self-closing time-picker breaks HTML5 DOM parsing');
+    assert.ok(template.includes("currentSettingsTab === 'about'"), 'about should be rendered inside system settings');
+    assert.ok(!template.includes("currentMenu === 'about'"), 'about should not have a standalone top-level menu view');
+    assert.ok(!/\.mobile-bottom-nav\s*\{[^}]*repeat\(5,\s*minmax/.test(css), 'mobile bottom nav should adapt to item count instead of hardcoding 5 columns');
 });

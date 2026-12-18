@@ -99,7 +99,7 @@
                             <span class="status-dot" :style="{ background: cronWarning ? 'var(--warning)' : 'var(--success)' }"></span>
                             <span>{{ cronWarning ? '检测异常' : '巡检正常' }}</span>
                         </div>
-                        <button type="button" @click="togglePrivacyMode" class="icon-pill-button" :class="{ active: privacyMasked }" :aria-pressed="privacyMasked" :title="privacyMasked ? '取消打码' : '一键打码（隐藏 IP / ID / 备注）'">
+                        <button type="button" @click="togglePrivacyMode" class="icon-pill-button" :class="{ active: privacyMasked }" :aria-pressed="privacyMasked" :title="privacyMasked ? '取消打码' : '一键打码（仅隐藏 IP）'">
                             <svg v-if="privacyMasked" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="m1 1 22 22"/></svg>
                             <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z"/><circle cx="12" cy="12" r="3"/></svg>
                             <span class="icon-pill-button__label">{{ privacyMasked ? '取消打码' : '一键打码' }}</span>
@@ -139,7 +139,7 @@
                                 <div class="hero-traffic">
                                     <div class="hero-traffic__head">
                                         <span class="hero-traffic__label">本月流量合计</span>
-                                        <select v-model="heroPoolFilter" class="compact-select" :class="{ 'privacy-sensitive': Boolean(heroPoolFilter) }" aria-label="筛选流量账号组">
+                                        <select v-model="heroPoolFilter" class="compact-select" aria-label="筛选流量账号组">
                                             <option value="">全部账号组</option>
                                             <option v-for="opt in accountOptions" :key="'hero-pool-' + opt.value" :value="opt.value">{{ opt.label }}</option>
                                         </select>
@@ -165,7 +165,7 @@
                                     <div class="hero-trend__head">
                                         <div class="hero-trend__title-group">
                                             <span class="hero-trend__title">出站趋势</span>
-                                            <select v-if="statusInstances.length > 1" v-model.number="heroHistoryAccountId" class="compact-select privacy-sensitive" aria-label="选择趋势实例">
+                                            <select v-if="statusInstances.length > 1" v-model.number="heroHistoryAccountId" class="compact-select" aria-label="选择趋势实例">
                                                 <option v-for="inst in statusInstances" :key="'hero-hist-' + inst.id" :value="inst.id">
                                                     {{ inst.remark || inst.instanceName || inst.instanceId }}
                                                 </option>
@@ -228,7 +228,7 @@
                                     <span class="hero-metric__label">最高水位</span>
                                     <strong class="hero-metric__value">{{ formatPercent(instanceOverview.peakPercent) }}%</strong>
                                     <span class="hero-metric__sub">
-                                        <span class="privacy-sensitive">{{ instanceOverview.peakName }}</span>
+                                        <span>{{ instanceOverview.peakName }}</span>
                                         <template v-if="instanceOverview.peakTraffic"> · {{ instanceOverview.peakTraffic }}</template>
                                     </span>
                                 </div>
@@ -268,7 +268,7 @@
 
                                 <div class="instances-header__controls">
                                     <input ref="instanceSearchInput" v-model="statusFilter.search" class="compact-search" placeholder="搜索备注、ID 或 IP (/)">
-                                    <select v-model="statusFilter.account" class="compact-select" :class="{ 'privacy-sensitive': Boolean(statusFilter.account) }" aria-label="按账号筛选">
+                                    <select v-model="statusFilter.account" class="compact-select" aria-label="按账号筛选">
                                         <option value="">全部账号</option>
                                         <option v-for="opt in accountOptions" :key="'flt-acc-' + opt.value" :value="opt.value">{{ opt.label }}</option>
                                     </select>
@@ -315,10 +315,10 @@
                                                 <td><span class="inst-index">{{ String(idx + 1).padStart(2, '0') }}</span></td>
                                                 <td>
                                                     <div class="inst-name-cell">
-                                                        <span class="inst-name-cell__main privacy-sensitive" :title="inst.remark || inst.instanceName || inst.instanceId">
+                                                        <span class="inst-name-cell__main" :title="inst.remark || inst.instanceName || inst.instanceId">
                                                             {{ inst.remark || inst.instanceName || inst.instanceId }}
                                                         </span>
-                                                        <span class="inst-name-cell__sub privacy-sensitive" :title="inst.instanceId">
+                                                        <span class="inst-name-cell__sub" :title="inst.instanceId">
                                                             {{ inst.instanceId }} · {{ inst.accountLabel }}
                                                         </span>
                                                     </div>
@@ -334,8 +334,8 @@
                                                     <span v-else class="inst-status-tag status-unknown">节省停机</span>
                                                 </td>
                                                 <td>
-                                                    <button v-if="inst.publicIp" type="button" @click="copyCredential(inst.publicIp)" class="ip-copy-button privacy-sensitive" title="点击复制公网 IP">
-                                                        <span>{{ inst.publicIp }}</span>
+                                                    <button v-if="inst.publicIp" type="button" @click="copyCredential(inst.publicIp)" class="ip-copy-button" title="点击复制公网 IP">
+                                                        <span class="privacy-sensitive">{{ inst.publicIp }}</span>
                                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                                                     </button>
                                                     <span v-else class="font-mono text-xs text-[var(--muted)] privacy-sensitive">{{ inst.privateIp || '-' }}</span>
@@ -379,8 +379,8 @@
                                     <article v-for="item in filteredStatusInstances" :key="'mob-card-' + item.id" class="inst-card">
                                         <div class="inst-card__head">
                                             <div class="min-w-0">
-                                                <h3 class="inst-card__title truncate privacy-sensitive">{{ item.remark || item.instanceName || item.instanceId }}</h3>
-                                                <p class="inst-card__sub privacy-sensitive">{{ item.accountLabel }}</p>
+                                                <h3 class="inst-card__title truncate">{{ item.remark || item.instanceName || item.instanceId }}</h3>
+                                                <p class="inst-card__sub">{{ item.accountLabel }}</p>
                                             </div>
                                             <span class="inst-status-tag shrink-0" :class="statusClass(item.instanceStatus)">{{ statusText(item.instanceStatus) }}</span>
                                         </div>
@@ -391,8 +391,8 @@
                                         </div>
                                         <div class="inst-card__row">
                                             <span class="text-[var(--muted)]">公网 IP</span>
-                                            <button v-if="item.publicIp" type="button" @click="copyCredential(item.publicIp)" class="ip-copy-button privacy-sensitive">
-                                                <span>{{ item.publicIp }}</span>
+                                            <button v-if="item.publicIp" type="button" @click="copyCredential(item.publicIp)" class="ip-copy-button">
+                                                <span class="privacy-sensitive">{{ item.publicIp }}</span>
                                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                                             </button>
                                             <span v-else class="font-mono text-xs text-[var(--muted)] privacy-sensitive">{{ item.privateIp || '-' }}</span>
@@ -428,8 +428,8 @@
                                 <article v-for="item in filteredStatusInstances" :key="'card-' + item.id" class="inst-card">
                                     <div class="inst-card__head">
                                         <div class="min-w-0">
-                                            <h3 class="inst-card__title truncate privacy-sensitive">{{ item.remark || item.instanceName || item.instanceId }}</h3>
-                                            <p class="inst-card__sub privacy-sensitive">{{ item.accountLabel }} · {{ item.instanceId }}</p>
+                                            <h3 class="inst-card__title truncate">{{ item.remark || item.instanceName || item.instanceId }}</h3>
+                                            <p class="inst-card__sub">{{ item.accountLabel }} · {{ item.instanceId }}</p>
                                         </div>
                                         <span v-if="!(item.status === 'Stopped' && item.stoppedMode === 'StopCharging')" class="inst-status-tag shrink-0" :class="statusClass(item.instanceStatus)">
                                             {{ statusText(item.instanceStatus) }}
@@ -446,8 +446,8 @@
 
                                     <div class="inst-card__row">
                                         <span class="text-[var(--muted)]">公网 IP</span>
-                                        <button v-if="isAdmin && item.publicIp" type="button" @click="copyCredential(item.publicIp)" class="ip-copy-button privacy-sensitive" title="点击复制公网 IP">
-                                            <span class="truncate">{{ item.publicIp }}</span>
+                                        <button v-if="isAdmin && item.publicIp" type="button" @click="copyCredential(item.publicIp)" class="ip-copy-button" title="点击复制公网 IP">
+                                            <span class="truncate privacy-sensitive">{{ item.publicIp }}</span>
                                             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                                         </button>
                                         <span v-else class="font-mono text-xs text-[var(--muted)] privacy-sensitive">{{ item.privateIp || '-' }}</span>
@@ -514,7 +514,7 @@
 
                                 <div v-for="(acc, idx) in config.Accounts" :key="'account-row-' + idx" class="account-row account-management-row">
                                     <div class="summary-cell">
-                                        <div class="summary-primary privacy-sensitive">{{ acc.remark || '未命名账号' }}</div>
+                                        <div class="summary-primary">{{ acc.remark || '未命名账号' }}</div>
                                         <div class="summary-secondary">实例会同步到这个备注名下</div>
                                     </div>
                                     <div class="summary-cell">
@@ -585,7 +585,7 @@
                         <div class="mobile-stack" style="margin-top: 24px;">
                             <article v-for="(acc, idx) in config.Accounts" :key="'account-card-' + idx" class="metric-card">
                                 <div class="flex items-center justify-between">
-                                    <h3 class="text-base font-bold privacy-sensitive">{{ acc.remark || `账号 ${idx + 1}` }}</h3>
+                                    <h3 class="text-base font-bold">{{ acc.remark || `账号 ${idx + 1}` }}</h3>
                                     <span class="text-xs text-[var(--muted)]">{{ acc.instanceCount || 0 }} 台实例</span>
                                 </div>
                                 <div class="account-card-grid">
@@ -740,7 +740,7 @@
                                         <p class="settings-hint">仅保存在当前浏览器本地，立即生效。</p>
                                     </div>
                                     <label class="settings-toggle">
-                                        <span><span>隐私打码模式</span><span class="settings-hint">遮罩公网 IP、实例 ID 与账号备注，便于截图分享。</span></span>
+                                        <span><span>隐私打码模式</span><span class="settings-hint">仅遮罩实例 IP 地址，便于截图分享。</span></span>
                                         <span class="switch-control"><input type="checkbox" :checked="privacyMasked" @change="togglePrivacyMode"><span class="switch-slider"></span></span>
                                     </label>
                                     <div class="settings-field">
@@ -816,6 +816,107 @@
                                         <button @click="restoreBackup" class="danger-button" :disabled="backupBusy || !backupFile">恢复备份</button>
                                     </div>
                                     <p class="settings-warning">恢复会覆盖当前账号和设置，清除当前登录会话，并要求使用备份中的管理员凭据重新登录。</p>
+                                </div>
+                            </section>
+
+                            <section v-if="currentSettingsTab === 'about'" class="settings-section about-section">
+                                <div class="about-hero">
+                                    <div class="about-hero__mark" aria-hidden="true">
+                                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6"/><path d="M12 7.2h.01"/></svg>
+                                    </div>
+                                    <div>
+                                        <p class="subtle-label">项目说明</p>
+                                        <h2 class="about-hero__title">关于 {{ appBrandName }}</h2>
+                                        <p class="about-hero__copy">阿里云 ECS 实例、流量与自动化控制台。</p>
+                                    </div>
+                                </div>
+
+                                <div class="about-grid">
+                                    <div class="metric-card update-center-card" :class="{ 'has-update': hasVersionUpdate }">
+                                        <div class="update-center-card__head">
+                                            <div class="update-center-card__intro">
+                                                <div class="update-center-card__eyebrow">
+                                                    <p class="subtle-label">版本中心</p>
+                                                    <span v-if="hasVersionUpdate" class="update-center-card__state update-center-card__state--new">
+                                                        <span class="update-center-card__state-dot"></span>
+                                                        发现新版本
+                                                    </span>
+                                                    <span v-else-if="updateInfo.latest?.version" class="update-center-card__state update-center-card__state--current">
+                                                        <span class="update-center-card__state-dot"></span>
+                                                        已是最新版本
+                                                    </span>
+                                                </div>
+                                                <div class="update-center-card__title-row">
+                                                    <h3 class="text-lg font-bold">在线更新</h3>
+                                                </div>
+                                            </div>
+
+                                            <a :href="updateInfo.repository_url || 'https://github.com/Kori1c/ecs-controller'" target="_blank" rel="noopener noreferrer" class="update-center-card__link" aria-label="打开 GitHub 项目">
+                                                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.25c-3.34.73-4.04-1.61-4.04-1.61-.55-1.4-1.34-1.77-1.34-1.77-1.09-.75.08-.74.08-.74 1.2.09 1.84 1.23 1.84 1.23 1.07 1.83 2.8 1.3 3.48.99.11-.78.42-1.3.76-1.6-2.67-.3-5.47-1.34-5.47-5.95 0-1.31.47-2.38 1.23-3.22-.12-.3-.53-1.52.12-3.17 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.29-1.23 3.29-1.23.66 1.65.25 2.87.13 3.17.76.84 1.23 1.91 1.23 3.22 0 4.62-2.81 5.64-5.49 5.94.43.37.81 1.1.81 2.22v3.29c0 .32.22.69.83.57A12 12 0 0 0 12 .5Z"/></svg>
+                                                <span>GitHub</span>
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+                                            </a>
+                                        </div>
+
+                                        <div class="update-center-card__body">
+                                            <div class="update-release" aria-label="版本对比">
+                                                <div class="update-release__version">
+                                                    <span class="update-release__label">当前版本</span>
+                                                    <div class="update-release__value-row">
+                                                        <strong class="update-release__value">{{ updateInfo.current_version || 'dev' }}</strong>
+                                                    </div>
+                                                </div>
+                                                <div class="update-release__connector" aria-hidden="true">
+                                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12h15M13 6l6 6-6 6"/></svg>
+                                                </div>
+                                                <div class="update-release__version" :class="{ 'latest-version': hasVersionUpdate }">
+                                                    <span class="update-release__label">最新版本</span>
+                                                    <div class="update-release__value-row">
+                                                        <strong class="update-release__value">{{ updateInfo.latest?.version || '未检查' }}</strong>
+                                                        <span v-if="hasAvailableUpdate" class="update-release__badge">可更新</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div class="update-center-card__actions">
+                                                <button @click="handleUpdateAction" :class="hasAvailableUpdate ? 'solid-button' : 'ghost-button'" :disabled="checkingUpdate || startingUpdate || updateScreenVisible || updateState.status === 'queued' || updateState.status === 'running'">
+                                                    {{ checkingUpdate ? '检查中...' : startingUpdate ? '提交中...' : hasAvailableUpdate ? '立即更新' : '检查更新' }}
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        <div v-if="updateState.status === 'error'" class="update-center-card__notice is-error">
+                                            <span class="update-center-card__notice-icon">!</span>
+                                            <div>
+                                                <strong>更新失败</strong>
+                                                <p>{{ updateState.message || '请查看系统日志获取详细信息。' }}</p>
+                                            </div>
+                                        </div>
+
+                                        <div v-if="updateInfo.configured === false || (updateInfo.message && updateInfo.configured !== false)" class="update-center-card__notice" :class="{ 'is-warning': updateInfo.configured === false }">
+                                            <span class="update-center-card__notice-icon">{{ updateInfo.configured === false ? '!' : 'i' }}</span>
+                                            <div>
+                                                <strong>{{ updateInfo.configured === false ? '当前部署不支持在线更新' : hasAvailableUpdate ? '已检测到可用镜像' : '检查结果' }}</strong>
+                                                <p>{{ updateInfo.configured === false ? '请使用 install.sh 更新；在线更新只会拉取已发布的 Docker 镜像。' : updateInfo.message }}</p>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <aside class="metric-card about-donation-card">
+                                        <div class="about-donation-card__head">
+                                            <div>
+                                                <p class="subtle-label">支持项目</p>
+                                                <h3 class="mt-1 text-lg font-bold">打赏支持</h3>
+                                                <p class="about-donation-card__copy">如果这个工具对你有帮助，欢迎赏杯咖啡。</p>
+                                            </div>
+                                            <div class="about-donation-card__badge" aria-hidden="true">♡</div>
+                                        </div>
+                                        <img src="/static/donation-code.jpg" alt="项目赞赏码" class="about-donation-card__code">
+                                        <div class="about-donation-card__wallets">
+                                            <div><strong>USDT-TRC20</strong><br><code>TMBmXngHcKtNo9nLxTCJcGTfNutsbb9rp3</code></div>
+                                            <div><strong>USDT-Polygon / BSC / ERC20 / ArbitrumOne</strong><br><code>0x846ad38ed7159aee70b0ebd8ec39ad2d7b32835b</code></div>
+                                        </div>
+                                    </aside>
                                 </div>
                             </section>
 
@@ -1063,107 +1164,6 @@
                             <span>已加载 {{ systemLogs.length }} 条原始记录</span>
                             <button v-if="logView.state.hasMore" @click="logView.loadMore" class="ghost-button compact-button logs-load-more" :aria-busy="logView.state.loadingMore" :disabled="logView.state.loading || logView.state.loadingMore"><span v-if="logView.state.loadingMore" class="logs-spinner" aria-hidden="true"></span><span>{{ logView.state.loadingMore ? '加载中' : '加载更多' }}</span></button>
                             <span v-else-if="systemLogs.length && !logView.state.loading">没有更早的记录</span>
-                        </div>
-                    </section>
-
-                    <section v-if="currentMenu === 'about' && isAdmin" class="glass-panel section-panel about-section">
-                        <div class="about-hero">
-                            <div class="about-hero__mark" aria-hidden="true">
-                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 10v6"/><path d="M12 7.2h.01"/></svg>
-                            </div>
-                            <div>
-                                <p class="subtle-label">项目说明</p>
-                                <h2 class="about-hero__title">关于 {{ appBrandName }}</h2>
-                                <p class="about-hero__copy">阿里云 ECS 实例、流量与自动化控制台。</p>
-                            </div>
-                        </div>
-
-                        <div class="about-grid">
-                            <div class="metric-card update-center-card" :class="{ 'has-update': hasVersionUpdate }">
-                                <div class="update-center-card__head">
-                                    <div class="update-center-card__intro">
-                                        <div class="update-center-card__eyebrow">
-                                            <p class="subtle-label">版本中心</p>
-                                            <span v-if="hasVersionUpdate" class="update-center-card__state update-center-card__state--new">
-                                                <span class="update-center-card__state-dot"></span>
-                                                发现新版本
-                                            </span>
-                                            <span v-else-if="updateInfo.latest?.version" class="update-center-card__state update-center-card__state--current">
-                                                <span class="update-center-card__state-dot"></span>
-                                                已是最新版本
-                                            </span>
-                                        </div>
-                                        <div class="update-center-card__title-row">
-                                            <h3 class="text-lg font-bold">在线更新</h3>
-                                        </div>
-                                    </div>
-
-                                    <a :href="updateInfo.repository_url || 'https://github.com/Kori1c/ecs-controller'" target="_blank" rel="noopener noreferrer" class="update-center-card__link" aria-label="打开 GitHub 项目">
-                                        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.25c-3.34.73-4.04-1.61-4.04-1.61-.55-1.4-1.34-1.77-1.34-1.77-1.09-.75.08-.74.08-.74 1.2.09 1.84 1.23 1.84 1.23 1.07 1.83 2.8 1.3 3.48.99.11-.78.42-1.3.76-1.6-2.67-.3-5.47-1.34-5.47-5.95 0-1.31.47-2.38 1.23-3.22-.12-.3-.53-1.52.12-3.17 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.29-1.23 3.29-1.23.66 1.65.25 2.87.13 3.17.76.84 1.23 1.91 1.23 3.22 0 4.62-2.81 5.64-5.49 5.94.43.37.81 1.1.81 2.22v3.29c0 .32.22.69.83.57A12 12 0 0 0 12 .5Z"/></svg>
-                                        <span>GitHub</span>
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
-                                    </a>
-                                </div>
-
-                                <div class="update-center-card__body">
-                                    <div class="update-release" aria-label="版本对比">
-                                        <div class="update-release__version">
-                                            <span class="update-release__label">当前版本</span>
-                                            <div class="update-release__value-row">
-                                                <strong class="update-release__value">{{ updateInfo.current_version || 'dev' }}</strong>
-                                            </div>
-                                        </div>
-                                        <div class="update-release__connector" aria-hidden="true">
-                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12h15M13 6l6 6-6 6"/></svg>
-                                        </div>
-                                        <div class="update-release__version" :class="{ 'latest-version': hasVersionUpdate }">
-                                            <span class="update-release__label">最新版本</span>
-                                            <div class="update-release__value-row">
-                                                <strong class="update-release__value">{{ updateInfo.latest?.version || '未检查' }}</strong>
-                                                <span v-if="hasAvailableUpdate" class="update-release__badge">可更新</span>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div class="update-center-card__actions">
-                                        <button @click="handleUpdateAction" :class="hasAvailableUpdate ? 'solid-button' : 'ghost-button'" :disabled="checkingUpdate || startingUpdate || updateScreenVisible || updateState.status === 'queued' || updateState.status === 'running'">
-                                            {{ checkingUpdate ? '检查中...' : startingUpdate ? '提交中...' : hasAvailableUpdate ? '立即更新' : '检查更新' }}
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <div v-if="updateState.status === 'error'" class="update-center-card__notice is-error">
-                                    <span class="update-center-card__notice-icon">!</span>
-                                    <div>
-                                        <strong>更新失败</strong>
-                                        <p>{{ updateState.message || '请查看系统日志获取详细信息。' }}</p>
-                                    </div>
-                                </div>
-
-                                <div v-if="updateInfo.configured === false || (updateInfo.message && updateInfo.configured !== false)" class="update-center-card__notice" :class="{ 'is-warning': updateInfo.configured === false }">
-                                    <span class="update-center-card__notice-icon">{{ updateInfo.configured === false ? '!' : 'i' }}</span>
-                                    <div>
-                                        <strong>{{ updateInfo.configured === false ? '当前部署不支持在线更新' : hasAvailableUpdate ? '已检测到可用镜像' : '检查结果' }}</strong>
-                                        <p>{{ updateInfo.configured === false ? '请使用 install.sh 更新；在线更新只会拉取已发布的 Docker 镜像。' : updateInfo.message }}</p>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <aside class="metric-card about-donation-card">
-                                <div class="about-donation-card__head">
-                                    <div>
-                                        <p class="subtle-label">支持项目</p>
-                                        <h3 class="mt-1 text-lg font-bold">打赏支持</h3>
-                                        <p class="about-donation-card__copy">如果这个工具对你有帮助，欢迎赏杯咖啡。</p>
-                                    </div>
-                                    <div class="about-donation-card__badge" aria-hidden="true">♡</div>
-                                </div>
-                                <img src="/static/donation-code.jpg" alt="项目赞赏码" class="about-donation-card__code">
-                                <div class="about-donation-card__wallets">
-                                    <div><strong>USDT-TRC20</strong><br><code>TMBmXngHcKtNo9nLxTCJcGTfNutsbb9rp3</code></div>
-                                    <div><strong>USDT-Polygon / BSC / ERC20 / ArbitrumOne</strong><br><code>0x846ad38ed7159aee70b0ebd8ec39ad2d7b32835b</code></div>
-                                </div>
-                            </aside>
                         </div>
                     </section>
                     </template>
@@ -1534,7 +1534,7 @@
                 <div class="section-head">
                     <div>
                         <p class="subtle-label">流量趋势</p>
-                        <h2 id="traffic-history-title" class="section-title privacy-sensitive">{{ historyInstance.remark || historyInstance.instanceName || historyInstance.instanceId }}</h2>
+                        <h2 id="traffic-history-title" class="section-title">{{ historyInstance.remark || historyInstance.instanceName || historyInstance.instanceId }}</h2>
                         <p class="mt-1 text-sm text-[var(--muted)] tabular-nums">
                             {{ getRegionName(historyInstance.regionId) }} · 当前累计 {{ formatTrafficValue(historyInstance.flow_used) }} / {{ historyInstance.flow_total }} GB
                         </p>
@@ -1738,7 +1738,7 @@
                     <div class="credential-line">
                         <span class="text-sm text-[var(--muted)]">公网地址</span>
                         <div class="flex items-center gap-2">
-                            <span class="credential-value">{{ ecsCredentialResult.publicIp || '-' }}</span>
+                            <span class="credential-value privacy-sensitive">{{ ecsCredentialResult.publicIp || '-' }}</span>
                             <button @click="copyCredential(ecsCredentialResult.publicIp || '')" class="ghost-button compact-button">复制</button>
                         </div>
                     </div>
@@ -2320,12 +2320,17 @@
                     }
                 };
                 const savedNavigation = readNavigationState();
-                const validMenus = ['status', 'accounts', 'settings', 'logs', 'about'];
-                const validSettingsTabs = ['protection', 'runtime', 'ddns', 'notifications', 'appearance', 'security', 'backup'];
-                const restoredSettingsTab = savedNavigation.settingsTab === 'global' ? 'protection' : savedNavigation.settingsTab;
+                const validMenus = ['status', 'accounts', 'settings', 'logs'];
+                const validSettingsTabs = ['protection', 'runtime', 'ddns', 'notifications', 'appearance', 'security', 'backup', 'about'];
+                const restoredFromAboutMenu = savedNavigation.menu === 'about';
+                const restoredSettingsTab = restoredFromAboutMenu
+                    ? 'about'
+                    : (savedNavigation.settingsTab === 'global' ? 'protection' : savedNavigation.settingsTab);
                 const validNotifyTabs = ['telegram', 'email', 'webhook'];
                 const validLogTabs = ['action', 'heartbeat'];
-                const restoredMenu = savedNavigation.menu === 'manage' ? 'status' : savedNavigation.menu;
+                const restoredMenu = savedNavigation.menu === 'manage'
+                    ? 'status'
+                    : (restoredFromAboutMenu ? 'settings' : savedNavigation.menu);
                 const currentMenu = ref(validMenus.includes(restoredMenu) ? restoredMenu : 'status');
                 const instanceViewMode = ref(
                     savedNavigation.viewMode === 'cards' ? 'cards' : 'table'
@@ -3205,7 +3210,8 @@
                     { key: 'notifications', label: '通知中心', group: 'operations' },
                     { key: 'appearance', label: '外观设置', group: 'maintenance' },
                     { key: 'security', label: '登录安全', group: 'maintenance' },
-                    { key: 'backup', label: '备份恢复', group: 'maintenance' }
+                    { key: 'backup', label: '备份恢复', group: 'maintenance' },
+                    { key: 'about', label: '关于', group: 'maintenance' }
                 ];
                 const settingsGroups = [
                     { key: 'operations', label: '实例与自动化', items: settingsItems.filter(item => item.group === 'operations') },
@@ -3241,12 +3247,6 @@
                                 label: '系统日志',
                                 description: '操作与心跳记录',
                                 icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>'
-                            },
-                            {
-                                key: 'about',
-                                label: '关于',
-                                description: '版本、项目与打赏',
-                                icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 10v6"/><path d="M12 7.2h.01"/></svg>'
                             }
                         );
                     }
@@ -5057,7 +5057,7 @@
                         stopLogPolling();
                     }
 
-                    if (menu === 'about' && isAdmin.value) {
+                    if (menu === 'settings' && currentSettingsTab.value === 'about' && isAdmin.value) {
                         await checkForUpdates({ silent: true });
                     } else if (!updatePending) {
                         stopUpdatePolling();
@@ -5065,6 +5065,13 @@
                 };
 
                 watch(currentMenu, syncCurrentMenu);
+                watch(currentSettingsTab, async (tab) => {
+                    if (currentMenu.value === 'settings' && tab === 'about' && isAdmin.value) {
+                        await checkForUpdates({ silent: true });
+                    } else if (!updatePending) {
+                        stopUpdatePolling();
+                    }
+                });
                 watch(heroHistoryAccountId, (nextId) => {
                     heroHistoryHoverIndex.value = -1;
                     void loadHeroHistory(nextId);
