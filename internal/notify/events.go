@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -11,8 +12,6 @@ import (
 	"time"
 )
 
-// EventConfig is intentionally independent from store.Settings so the
-// notifier can be used by workers and tested with an in-memory configuration.
 type EventConfig struct {
 	EmailEnabled bool
 	Email        string
@@ -33,6 +32,7 @@ type EventConfig struct {
 	TelegramPass    string
 
 	WebhookEnabled bool
+	WebhookPreset  string
 	WebhookURL     string
 	WebhookMethod  string
 	WebhookType    string
@@ -93,37 +93,20 @@ func ConfigFromSettings(settings map[string]string, openSecret func(string) (str
 		TelegramUser:    settings["notify_tg_proxy_user"],
 		TelegramPass:    open(settings["notify_tg_proxy_pass"]),
 		WebhookEnabled:  settingBool(settings["notify_wh_enabled"], false),
+		WebhookPreset:   settings["notify_wh_preset"],
 		WebhookURL:      settings["notify_wh_url"],
 		WebhookMethod:   settings["notify_wh_method"],
 		WebhookType:     settings["notify_wh_request_type"],
-		WebhookHeaders:  settings["notify_wh_headers"],
+		WebhookHeaders:  open(settings["notify_wh_headers"]),
 		WebhookBody:     settings["notify_wh_body"],
 		BarkEnabled:     settingBool(settings["notify_bark_enabled"], false),
-		BarkServerURL:   settings["notify_bark_server_url"],
+		BarkServerURL:   settings["notify_bark_url"],
 		BarkDeviceKey:   open(settings["notify_bark_device_key"]),
 		BarkGroup:       settings["notify_bark_group"],
 		BarkSound:       settings["notify_bark_sound"],
 		BarkBasicUser:   settings["notify_bark_basic_user"],
 		BarkBasicPass:   open(settings["notify_bark_basic_pass"]),
 	}
-}
-
-// SplitChatIDs splits comma-, Chinese-comma-, space- or newline-delimited Telegram chat IDs.
-func SplitChatIDs(raw string) []string {
-	parts := strings.FieldsFunc(raw, func(r rune) bool {
-		return r == ',' || r == '，' || r == ' ' || r == '\n' || r == '\r' || r == '\t'
-	})
-	seen := make(map[string]bool, len(parts))
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" || seen[p] {
-			continue
-		}
-		seen[p] = true
-		out = append(out, p)
-	}
-	return out
 }
 
 func settingBool(value string, defaultValue bool) bool {
@@ -147,20 +130,11 @@ func (d Dispatcher) Dispatch(ctx context.Context, event Event) error {
 			succeeded++
 		}
 	}
-	chatIDs := SplitChatIDs(d.Config.TelegramChatID)
-	if d.Config.TelegramEnabled && d.Config.TelegramToken != "" && len(chatIDs) > 0 {
+	if d.Config.TelegramEnabled && d.Config.TelegramToken != "" && d.Config.TelegramChatID != "" {
 		attempts++
 		client, err := NewTelegramClient(d.Config.TelegramToken, d.Config.TelegramProxy, d.Config.TelegramURL, d.Config.TelegramIP, d.Config.TelegramPort, d.Config.TelegramUser, d.Config.TelegramPass)
 		if err == nil {
-			var tgErrs []string
-			for _, id := range chatIDs {
-				if sendErr := client.SendMessage(ctx, id, event.Text, nil); sendErr != nil {
-					tgErrs = append(tgErrs, id+": "+sendErr.Error())
-				}
-			}
-			if len(tgErrs) > 0 {
-				err = fmt.Errorf("%s", strings.Join(tgErrs, "; "))
-			}
+			err = client.SendMessage(ctx, d.Config.TelegramChatID, event.Text, nil)
 		}
 		if err != nil {
 			errs = append(errs, "Telegram: "+err.Error())
@@ -176,27 +150,16 @@ func (d Dispatcher) Dispatch(ctx context.Context, event Event) error {
 			succeeded++
 		}
 	}
-	if d.Config.BarkEnabled {
-		if _, key := NormalizeBarkEndpoint(d.Config.BarkServerURL, d.Config.BarkDeviceKey); key != "" {
-			attempts++
-			barkBody := event.Summary
-			if strings.TrimSpace(barkBody) == "" {
-				barkBody = event.Text
-			}
-			err := SendBark(ctx, BarkConfig{
-				Enabled:   true,
-				ServerURL: d.Config.BarkServerURL,
-				DeviceKey: d.Config.BarkDeviceKey,
-				Group:     d.Config.BarkGroup,
-				Sound:     d.Config.BarkSound,
-				BasicUser: d.Config.BarkBasicUser,
-				BasicPass: d.Config.BarkBasicPass,
-			}, event.Title, barkBody)
-			if err != nil {
-				errs = append(errs, "Bark: "+err.Error())
-			} else {
-				succeeded++
-			}
+	if _, barkKey := NormalizeBarkEndpoint(d.Config.BarkServerURL, d.Config.BarkDeviceKey); d.Config.BarkEnabled && barkKey != "" {
+		attempts++
+		body := event.Text
+		if strings.TrimSpace(body) == "" {
+			body = event.Summary
+		}
+		if err := Bark(ctx, d.Config.BarkServerURL, d.Config.BarkDeviceKey, d.Config.BarkGroup, d.Config.BarkSound, d.Config.BarkBasicUser, d.Config.BarkBasicPass, event.Title, body); err != nil {
+			errs = append(errs, "Bark: "+err.Error())
+		} else {
+			succeeded++
 		}
 	}
 	if len(errs) == 0 {
@@ -208,13 +171,64 @@ func (d Dispatcher) Dispatch(ctx context.Context, event Event) error {
 	return fmt.Errorf("通知发送失败: %s", strings.Join(errs, " | "))
 }
 
+// applyWebhookPreset fills sensible defaults for domestic push channels
+// (Bark, WeCom, DingTalk, Feishu, ServerChan) when body is left blank.
+func applyWebhookPreset(cfg EventConfig) EventConfig {
+	switch strings.ToLower(strings.TrimSpace(cfg.WebhookPreset)) {
+	case "bark":
+		if cfg.WebhookMethod == "" {
+			cfg.WebhookMethod = http.MethodPost
+		}
+		if cfg.WebhookType == "" {
+			cfg.WebhookType = "JSON"
+		}
+		if strings.TrimSpace(cfg.WebhookBody) == "" {
+			cfg.WebhookBody = `{"title":"#TITLE#","body":"#TEXT#","group":"ECS控制台"}`
+		}
+	case "wecom":
+		cfg.WebhookMethod = http.MethodPost
+		cfg.WebhookType = "JSON"
+		if strings.TrimSpace(cfg.WebhookBody) == "" {
+			cfg.WebhookBody = `{"msgtype":"text","text":{"content":"#TEXT#"}}`
+		}
+	case "dingtalk":
+		cfg.WebhookMethod = http.MethodPost
+		cfg.WebhookType = "JSON"
+		if strings.TrimSpace(cfg.WebhookBody) == "" {
+			cfg.WebhookBody = `{"msgtype":"text","text":{"content":"#TITLE#\n#TEXT#"}}`
+		}
+	case "feishu":
+		cfg.WebhookMethod = http.MethodPost
+		cfg.WebhookType = "JSON"
+		if strings.TrimSpace(cfg.WebhookBody) == "" {
+			cfg.WebhookBody = `{"msg_type":"text","content":{"text":"#TITLE#\n#TEXT#"}}`
+		}
+	case "serverchan":
+		cfg.WebhookMethod = http.MethodPost
+		cfg.WebhookType = "FORM"
+		if strings.TrimSpace(cfg.WebhookBody) == "" {
+			cfg.WebhookBody = `{"title":"#TITLE#","desp":"#TEXT#"}`
+		}
+	}
+	return cfg
+}
+
 func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
+	cfg = applyWebhookPreset(cfg)
 	method := methodOrDefault(cfg.WebhookMethod)
 	typeName := strings.ToUpper(strings.TrimSpace(cfg.WebhookType))
 	if typeName == "" {
 		typeName = "JSON"
 	}
-	vars := map[string]string{"#TITLE#": event.Title, "#MSG#": event.Summary, "#ACCOUNT#": event.AccountID, "#TRAFFIC#": event.Fields["traffic"], "#MAX_TRAFFIC#": event.Fields["max_traffic"]}
+	vars := map[string]string{
+		"#TITLE#":       event.Title,
+		"#MSG#":         event.Summary,
+		"#TEXT#":        event.Text,
+		"#ACCOUNT#":     event.AccountID,
+		"#TRAFFIC#":     event.Fields["traffic"],
+		"#MAX_TRAFFIC#": event.Fields["max_traffic"],
+		"#TIME#":        time.Now().Format("2006-01-02 15:04:05"),
+	}
 	for key, value := range event.Fields {
 		vars["#"+strings.ToUpper(key)+"#"] = value
 	}
@@ -228,6 +242,12 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 		}
 		return template
 	}
+	replaceURL := func(rawURL string) string {
+		for key, value := range vars {
+			rawURL = strings.ReplaceAll(rawURL, key, url.QueryEscape(value))
+		}
+		return rawURL
+	}
 	headers := map[string]string{}
 	if strings.TrimSpace(cfg.WebhookHeaders) != "" {
 		if err := json.Unmarshal([]byte(cfg.WebhookHeaders), &headers); err != nil {
@@ -235,11 +255,10 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 		}
 	}
 	bodyTemplate := cfg.WebhookBody
-	endpoint := replace(cfg.WebhookURL, false)
+	endpoint := replaceURL(cfg.WebhookURL)
 	var body []byte
 	if method == http.MethodGet {
 		if bodyTemplate != "" {
-			endpoint = replace(endpoint, false)
 			if parsed, err := url.Parse(endpoint); err == nil {
 				values := parsed.Query()
 				values.Set("message", replace(bodyTemplate, false))
@@ -259,7 +278,7 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 			endpoint = parsed.String()
 		}
 	} else if bodyTemplate != "" {
-		bodyText := replace(bodyTemplate, typeName == "JSON")
+		bodyText := replace(bodyTemplate, typeName == "JSON" || strings.HasPrefix(strings.TrimSpace(bodyTemplate), "{"))
 		if typeName == "FORM" {
 			if parsed := map[string]any{}; json.Unmarshal([]byte(bodyText), &parsed) == nil {
 				values := url.Values{}
@@ -268,7 +287,7 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 				}
 				body = []byte(values.Encode())
 			} else {
-				body = []byte(bodyText)
+				body = []byte(replace(bodyTemplate, false))
 			}
 		} else {
 			body = []byte(bodyText)
@@ -298,6 +317,7 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 		return err
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

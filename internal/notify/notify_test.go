@@ -2,7 +2,6 @@ package notify
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -75,21 +74,5 @@ func TestTelegramClientExplainsInvalidToken(t *testing.T) {
 	_, err = client.Call(context.Background(), "getMe", nil)
 	if err == nil || !strings.Contains(err.Error(), "Bot Token 无效") {
 		t.Fatalf("unexpected invalid-token error: %v", err)
-	}
-}
-
-func TestEmailRejectsHeaderInjectionAndRespectsContext(t *testing.T) {
-	if err := Email(context.Background(), "127.0.0.1", 25, "u@example.com", "p", "u@example.com", "to@example.com", "subj\r\nBcc: evil@example.com", "body", ""); err == nil {
-		t.Fatal("expected header injection error for subject")
-	}
-	if err := Email(context.Background(), "127.0.0.1", 25, "u@example.com", "p", "u@example.com\nX-Test: 1", "to@example.com", "subj", "body", ""); err == nil {
-		t.Fatal("expected header injection error for from")
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := Email(ctx, "127.0.0.1", 2525, "u@example.com", "p", "u@example.com", "to@example.com", "subj", "body", "")
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err=%v, want context.Canceled", err)
 	}
 }

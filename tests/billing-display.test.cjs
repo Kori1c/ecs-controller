@@ -38,12 +38,12 @@ test('display precision does not discard fees above one cent', () => {
 
 test('detail rows, history and totals use the same shared formatter', () => {
     const template = fs.readFileSync(path.join(__dirname, '../template.html'), 'utf8');
-    assert.match(template, /const formatBillingAmount = ECSBillingDisplay\.amount;/);
+    const appJs = fs.readFileSync(path.join(__dirname, '../static/js/app.js'), 'utf8');
+    assert.ok(appJs.includes('BillingDisplay.amount'));
     for (const expression of [
-        'formatBillingAmount(selectedBillingDay.total, billingDetails.currency)',
-        'formatBillingAmount(billingDetails.total, billingDetails.currency)',
-        'formatBillingAmount(day.total, billingDetails.currency)',
-        'formatBillingAmount(item.amount, item.currency || billingDetails.currency)'
+        'formatBillingAmount(billingModal.data.total, billingModal.data.currency)',
+        'formatBillingAmount(day.total, billingModal.data.currency)',
+        'formatBillingAmount(item.amount, item.currency || billingModal.data.currency)'
     ]) assert.ok(template.includes(expression), expression);
 });
 

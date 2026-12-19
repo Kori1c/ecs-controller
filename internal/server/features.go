@@ -1,9 +1,10 @@
 package server
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -11,542 +12,580 @@ import (
 	"github.com/Kori1c/ecs-controller/internal/app"
 	"github.com/Kori1c/ecs-controller/internal/cloud"
 	"github.com/Kori1c/ecs-controller/internal/notify"
+	"github.com/Kori1c/ecs-controller/internal/worker"
 )
 
-func (s *Server) inspectEIP(w http.ResponseWriter, data map[string]any) {
-	id := int64(number(data["accountId"], 0))
-	a, err := s.Store.Account(id, false)
-	if err != nil {
-		s.error(w, 404, "实例不存在")
-		return
-	}
-	if a.PublicIPMode != "eip" || !a.EIPManaged || a.EIPAllocationID == "" {
-		s.error(w, 400, "当前实例不是系统托管 EIP")
-		return
-	}
-	client := s.Cloud
-	if s.CloudFactory != nil {
-		client = s.CloudFactory(*a)
-	}
-	if client == nil {
-		s.cloudUnavailable(w)
-		return
-	}
-	var profile *app.EIPProfile
-	if pClient, ok := client.(cloud.EIPProfileClient); ok {
-		profile, err = pClient.InspectEIPProfile(rctx(), a.RegionID, a.EIPAllocationID)
-		if err != nil {
-			s.error(w, 400, "读取 EIP 配置失败: "+err.Error())
-			return
-		}
-	} else {
-		profile = &app.EIPProfile{
-			AllocationID:       a.EIPAllocationID,
-			IPAddress:          a.PublicIP,
-			RegionID:           a.RegionID,
-			InternetChargeType: "PayByTraffic",
-			Bandwidth:          a.InternetBandwidth,
-		}
-	}
-	pending, _ := s.Store.PendingEIPSwapByAccount(a.ID)
-	s.json(w, 200, map[string]any{
-		"success": true,
-		"profile": profile,
-		"pending": pending,
+func (s *Server) versionInfo(w http.ResponseWriter) {
+	s.json(w, http.StatusOK, map[string]any{
+		"success":    true,
+		"version":    fallback(app.Version, "dev"),
+		"commit":     fallback(app.Commit, "dev"),
+		"build_date": fallback(app.BuildDate, "unknown"),
 	})
 }
 
-func (s *Server) confirmEIPSwap(w http.ResponseWriter, data map[string]any) {
-	swapID := int64(number(data["swapId"], 0))
-	accountID := int64(number(data["accountId"], 0))
-	var sw *app.EIPSwap
-	var err error
-	if swapID > 0 {
-		sw, err = s.Store.GetEIPSwap(swapID)
-	} else if accountID > 0 {
-		sw, err = s.Store.PendingEIPSwapByAccount(accountID)
-	}
-	if err != nil || sw == nil || sw.Status != "pending_confirm" {
-		s.error(w, 404, "没有待确认的换 IP 记录")
-		return
-	}
-	a, err := s.Store.Account(sw.AccountID, false)
-	if err != nil {
-		s.error(w, 404, "实例不存在")
-		return
-	}
-	client := s.Cloud
-	if s.CloudFactory != nil {
-		client = s.CloudFactory(*a)
-	}
-	if client == nil {
-		s.cloudUnavailable(w)
-		return
-	}
-	if sw.BandwidthPackageID != "" {
-		if pClient, ok := client.(cloud.EIPProfileClient); ok {
-			if remErr := pClient.RemoveCommonBandwidthPackageIP(rctx(), sw.RegionID, sw.BandwidthPackageID, sw.OldAllocationID); remErr != nil && !cloud.IsNotFound(remErr) {
-				s.Store.AddLog("warning", "从共享带宽包移除旧 EIP 失败: "+remErr.Error())
-			}
-		}
-	}
-	if err := client.ReleaseEIP(rctx(), sw.RegionID, sw.OldAllocationID); err != nil && !cloud.IsNotFound(err) {
-		s.error(w, 400, "释放旧 EIP 失败: "+err.Error())
-		return
-	}
-	_ = s.Store.UpdateEIPSwapStatus(sw.ID, "completed")
-	s.Store.AddLog("info", fmt.Sprintf("已确认释放旧 EIP %s（实例 %s）", fallback(sw.OldIP, sw.OldAllocationID), accountDisplay(*a)))
-	s.json(w, 200, map[string]any{"success": true, "message": "旧 EIP 已确认释放"})
-}
-
-func (s *Server) rollbackEIPSwap(w http.ResponseWriter, data map[string]any) {
-	swapID := int64(number(data["swapId"], 0))
-	accountID := int64(number(data["accountId"], 0))
-	var sw *app.EIPSwap
-	var err error
-	if swapID > 0 {
-		sw, err = s.Store.GetEIPSwap(swapID)
-	} else if accountID > 0 {
-		sw, err = s.Store.PendingEIPSwapByAccount(accountID)
-	}
-	if err != nil || sw == nil || sw.Status != "pending_confirm" {
-		s.error(w, 404, "没有可回退的换 IP 记录")
-		return
-	}
-	a, err := s.Store.Account(sw.AccountID, false)
-	if err != nil {
-		s.error(w, 404, "实例不存在")
-		return
-	}
-	client := s.Cloud
-	if s.CloudFactory != nil {
-		client = s.CloudFactory(*a)
-	}
-	if client == nil {
-		s.cloudUnavailable(w)
-		return
-	}
-	if err := client.UnassociateEIP(rctx(), sw.RegionID, sw.NewAllocationID); err != nil && !cloud.IsNotFound(err) {
-		s.error(w, 400, "解绑新 EIP 失败: "+err.Error())
-		return
-	}
-	if err := client.AssociateEIP(rctx(), sw.RegionID, sw.OldAllocationID, sw.InstanceID); err != nil {
-		_ = client.AssociateEIP(rctx(), sw.RegionID, sw.NewAllocationID, sw.InstanceID)
-		s.error(w, 400, "回退绑定旧 EIP 失败: "+err.Error())
-		return
-	}
-	if sw.BandwidthPackageID != "" {
-		if pClient, ok := client.(cloud.EIPProfileClient); ok {
-			_ = pClient.RemoveCommonBandwidthPackageIP(rctx(), sw.RegionID, sw.BandwidthPackageID, sw.NewAllocationID)
-		}
-	}
-	if err := client.ReleaseEIP(rctx(), sw.RegionID, sw.NewAllocationID); err != nil && !cloud.IsNotFound(err) {
-		s.Store.AddLog("warning", "回退后释放新 EIP 失败: "+err.Error())
-	}
-	if err := s.Store.UpdateNetwork(a.ID, map[string]any{
-		"eip_allocation_id": sw.OldAllocationID,
-		"eip_address":       sw.OldIP,
-		"public_ip":         sw.OldIP,
-		"public_ip_mode":    "eip",
-		"eip_managed":       true,
-	}); err != nil {
-		s.error(w, 500, "回退绑定已执行，但本地状态保存失败: "+err.Error())
-		return
-	}
-	_ = s.Store.UpdateEIPSwapStatus(sw.ID, "rolled_back")
-	if updated, loadErr := s.Store.Account(a.ID, false); loadErr == nil && updated != nil {
-		s.syncAccountDNS(rctx(), *updated)
-	}
-	s.Store.AddLog("info", fmt.Sprintf("已无损回退公网 IP 至 %s（实例 %s）", sw.OldIP, accountDisplay(*a)))
-	s.json(w, 200, map[string]any{
-		"success": true,
-		"message": "已回退至原 EIP " + sw.OldIP,
-		"data": map[string]any{
-			"publicIp":                sw.OldIP,
-			"publicIpMode":            "eip",
-			"eipAllocationId":         sw.OldAllocationID,
-			"eipAddress":              sw.OldIP,
-			"internetMaxBandwidthOut": a.InternetBandwidth,
-		},
-	})
-}
-
-func (s *Server) recoverSoftFuse(w http.ResponseWriter, data map[string]any) {
+func (s *Server) rebootInstance(w http.ResponseWriter, data map[string]any) {
 	id := int64(number(data["accountId"], 0))
 	a, err := s.Store.Account(id, false)
 	if err != nil {
-		s.error(w, 404, "实例不存在")
+		s.error(w, http.StatusNotFound, "实例不存在")
 		return
 	}
-	if a.SoftFuseState == "" {
-		s.error(w, 400, "当前实例未处于软熔断状态")
+	if a.CloudPresence == "missing" {
+		s.error(w, http.StatusConflict, "云端实例不存在")
 		return
 	}
-	client := s.Cloud
-	if s.CloudFactory != nil {
-		client = s.CloudFactory(*a)
-	}
+	client := s.clientForAccount(*a)
 	if client == nil {
 		s.cloudUnavailable(w)
 		return
 	}
-	restoredIP, summary, err := cloud.RestoreSoftFuse(rctx(), client, *a)
-	if err != nil {
-		s.error(w, 400, "解除软熔断失败: "+err.Error())
+	adv, ok := client.(cloud.AdvancedInstanceClient)
+	if !ok {
+		s.error(w, http.StatusServiceUnavailable, "当前云客户端不支持重启")
 		return
 	}
-	if restoredIP != "" {
-		_ = s.Store.UpdateNetwork(a.ID, map[string]any{"public_ip": restoredIP, "eip_address": restoredIP})
-	}
-	if err := s.Store.UpdateSoftFuse(a.ID, "", ""); err != nil {
-		s.error(w, 500, "云端已解除熔断，但本地状态保存失败: "+err.Error())
+	if err := adv.RebootInstance(rctx(), a.RegionID, a.InstanceID, truthy(data["forceStop"])); err != nil {
+		s.error(w, http.StatusBadRequest, "重启失败: "+err.Error())
 		return
 	}
-	if updated, loadErr := s.Store.Account(a.ID, false); loadErr == nil && updated != nil {
-		s.syncAccountDNS(rctx(), *updated)
-	}
-	s.Store.AddLog("info", fmt.Sprintf("已解除 %s 软熔断: %s", accountDisplay(*a), summary))
-	s.dispatchEvent(rctx(), notify.Event{
-		Title:     "已解除实例软熔断",
-		Summary:   fmt.Sprintf("%s：%s", accountDisplay(*a), summary),
+	_ = s.Store.SetInstanceStatus(id, "Starting")
+	s.Store.AddLog("info", "已提交实例重启: "+a.InstanceID)
+	go s.dispatchEvent(rctx(), notify.Event{
+		Title:     "实例重启指令已提交",
+		Summary:   fmt.Sprintf("%s 已提交重启", accountDisplay(*a)),
 		AccountID: accountDisplay(*a),
-		Text:      fmt.Sprintf("【ECS 控制台】已解除软熔断\n实例: %s\n结果: %s\n时间: %s", accountDisplay(*a), summary, time.Now().Format("2006-01-02 15:04:05")),
+		Text:      fmt.Sprintf("【ECS 控制台】实例重启\n实例: %s (%s)\n区域: %s\n时间: %s", accountDisplay(*a), a.InstanceID, a.RegionID, app.BillingNow(time.Now()).Format("2006-01-02 15:04:05")),
 	})
-	s.json(w, 200, map[string]any{"success": true, "message": summary, "publicIp": restoredIP})
+	s.json(w, http.StatusOK, map[string]any{"success": true, "message": "重启指令已提交"})
 }
 
-func (s *Server) saveInstanceWindow(w http.ResponseWriter, data map[string]any) {
+func (s *Server) modifyBandwidth(w http.ResponseWriter, data map[string]any) {
+	id := int64(number(data["accountId"], 0))
+	bandwidth := number(data["bandwidth"], 0)
+	if bandwidth < 1 || bandwidth > 1000 {
+		s.error(w, http.StatusBadRequest, "带宽峰值必须在 1 到 1000 Mbps 之间")
+		return
+	}
+	a, err := s.Store.Account(id, false)
+	if err != nil {
+		s.error(w, http.StatusNotFound, "实例不存在")
+		return
+	}
+	client := s.clientForAccount(*a)
+	if client == nil {
+		s.cloudUnavailable(w)
+		return
+	}
+	adv, ok := client.(cloud.AdvancedInstanceClient)
+	if !ok {
+		s.error(w, http.StatusServiceUnavailable, "当前云客户端不支持调整带宽")
+		return
+	}
+	if err := adv.ModifyBandwidth(rctx(), a.RegionID, a.InstanceID, a.PublicIPMode, a.EIPAllocationID, bandwidth); err != nil {
+		s.error(w, http.StatusBadRequest, "调整带宽失败: "+err.Error())
+		return
+	}
+	_ = s.Store.UpdateNetwork(id, map[string]any{"internet_max_bandwidth_out": bandwidth})
+	s.Store.AddLog("info", fmt.Sprintf("已调整实例公网带宽峰值: %s -> %d Mbps", a.InstanceID, bandwidth))
+	s.json(w, http.StatusOK, map[string]any{"success": true, "bandwidth": bandwidth})
+}
+
+func (s *Server) getVncURL(w http.ResponseWriter, data map[string]any) {
 	id := int64(number(data["accountId"], 0))
 	a, err := s.Store.Account(id, false)
 	if err != nil {
-		s.error(w, 404, "实例不存在")
+		s.error(w, http.StatusNotFound, "实例不存在")
 		return
 	}
-	enabled := truthy(data["enabled"])
-	dailyStart := strings.TrimSpace(stringValue(data["dailyStart"]))
-	dailyEnd := strings.TrimSpace(stringValue(data["dailyEnd"]))
-	monthDays := strings.TrimSpace(stringValue(data["monthDays"]))
-	if enabled {
-		if err := app.ValidateRunWindow(dailyStart, dailyEnd, monthDays); err != nil {
-			s.error(w, 400, err.Error())
-			return
-		}
-		if dailyStart == "" && dailyEnd == "" && monthDays == "" {
-			s.error(w, 400, "请填写每日时间窗或每月运行日期")
-			return
-		}
-	}
-	if err := s.Store.UpdateInstanceWindow(a.ID, enabled, dailyStart, dailyEnd, monthDays); err != nil {
-		s.error(w, 500, "保存单机运行时间窗失败: "+err.Error())
+	client := s.clientForAccount(*a)
+	if client == nil {
+		s.cloudUnavailable(w)
 		return
 	}
-	s.json(w, 200, map[string]any{
-		"success": true,
-		"message": "运行时间窗已保存",
-		"runWindow": map[string]any{
-			"enabled":    enabled,
-			"dailyStart": dailyStart,
-			"dailyEnd":   dailyEnd,
-			"monthDays":  monthDays,
-		},
-	})
-}
-
-func (s *Server) listDNSBindings(w http.ResponseWriter) {
-	bindings, err := s.Store.ListDNSBindings()
+	adv, ok := client.(cloud.AdvancedInstanceClient)
+	if !ok {
+		s.error(w, http.StatusServiceUnavailable, "当前云客户端不支持 Web VNC")
+		return
+	}
+	vncURL, err := adv.DescribeInstanceVncURL(rctx(), a.RegionID, a.InstanceID)
 	if err != nil {
-		s.error(w, 500, "读取域名绑定失败: "+err.Error())
+		s.error(w, http.StatusBadRequest, "获取 VNC 连接地址失败: "+err.Error())
 		return
 	}
-	s.json(w, 200, map[string]any{"success": true, "data": bindings})
+	s.json(w, http.StatusOK, map[string]any{"success": true, "url": vncURL})
 }
 
-func (s *Server) saveDNSBinding(w http.ResponseWriter, data map[string]any) {
-	b := app.DNSBinding{
-		ID:         int64(number(data["id"], 0)),
-		AccountID:  int64(number(data["accountId"], 0)),
-		Hostname:   strings.TrimSpace(stringValue(data["hostname"])),
-		RecordType: fallback(stringValue(data["recordType"]), "A"),
-		Proxied:    truthy(data["proxied"]),
-		Enabled:    true,
-	}
-	if _, ok := data["enabled"]; ok {
-		b.Enabled = truthy(data["enabled"])
-	}
-	if _, err := s.Store.Account(b.AccountID, false); err != nil {
-		s.error(w, 404, "关联实例不存在")
-		return
-	}
-	saved, err := s.Store.UpsertDNSBinding(b)
+func (s *Server) recoverSoftBreaker(w http.ResponseWriter, data map[string]any) {
+	id := int64(number(data["accountId"], 0))
+	a, err := s.Store.Account(id, false)
 	if err != nil {
-		s.error(w, 400, err.Error())
+		s.error(w, http.StatusNotFound, "实例不存在")
 		return
 	}
-	s.json(w, 200, map[string]any{"success": true, "data": saved})
+	if a.SoftBreakerState == "" {
+		s.json(w, http.StatusOK, map[string]any{"success": true, "message": "当前实例未处于软熔断状态"})
+		return
+	}
+	client := s.clientForAccount(*a)
+	if client == nil {
+		s.cloudUnavailable(w)
+		return
+	}
+	if err := worker.RecoverSoftBreaker(rctx(), s.Store, client, a); err != nil {
+		s.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "message": "已解除软熔断并恢复网络"})
 }
 
-func (s *Server) deleteDNSBinding(w http.ResponseWriter, data map[string]any) {
+// --- Spot Templates ---
+
+func (s *Server) getSpotTemplates(w http.ResponseWriter) {
+	list, err := s.Store.ListSpotTemplates()
+	if err != nil {
+		s.error(w, http.StatusInternalServerError, "读取抢占式重建模板失败")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": list})
+}
+
+func (s *Server) saveSpotTemplate(w http.ResponseWriter, data map[string]any) {
+	raw, _ := json.Marshal(data)
+	var tpl app.SpotTemplate
+	if err := json.Unmarshal(raw, &tpl); err != nil {
+		s.error(w, http.StatusBadRequest, "模板参数无效")
+		return
+	}
+	if tpl.SpotDuration < 0 || tpl.SpotDuration > 1 || (tpl.SpotStrategy == "SpotWithPriceLimit" && tpl.SpotPriceLimit <= 0) {
+		s.error(w, 400, "请检查出价和保护期")
+		return
+	}
+	if tpl.AccountID > 0 {
+		if acc, err := s.Store.Account(tpl.AccountID, false); err == nil && acc != nil {
+			if tpl.GroupKey == "" {
+				tpl.GroupKey = acc.GroupKey
+			}
+			if tpl.RegionID == "" {
+				tpl.RegionID = acc.RegionID
+			}
+			if tpl.InstanceID == "" {
+				tpl.InstanceID = acc.InstanceID
+			}
+			if tpl.InstanceType == "" {
+				tpl.InstanceType = acc.InstanceType
+			}
+			if tpl.InstanceName == "" {
+				tpl.InstanceName = acc.InstanceName
+			}
+			if tpl.VPCID == "" {
+				tpl.VPCID = acc.VPCID
+			}
+			if tpl.VSwitchID == "" {
+				tpl.VSwitchID = acc.VSwitchID
+			}
+			if tpl.SecurityGroupID == "" {
+				tpl.SecurityGroupID = acc.SecurityGroupID
+			}
+			if tpl.ZoneID == "" {
+				tpl.ZoneID = acc.ZoneID
+			}
+			if tpl.EIPAllocationID == "" {
+				tpl.EIPAllocationID = acc.EIPAllocationID
+			}
+			if tpl.PublicIPMode == "" {
+				tpl.PublicIPMode = acc.PublicIPMode
+			}
+			if tpl.Bandwidth <= 0 {
+				tpl.Bandwidth = acc.InternetBandwidth
+			}
+		}
+	}
+	if tpl.GroupKey == "" || tpl.RegionID == "" || tpl.InstanceType == "" {
+		s.error(w, http.StatusBadRequest, "账号组、区域和实例规格不能为空")
+		return
+	}
+	if pass := stringValue(data["loginPassword"]); pass != "" && pass != "********" {
+		tpl.LoginPassword = pass
+	}
+	saved, err := s.Store.SaveSpotTemplate(tpl)
+	if err != nil {
+		s.error(w, http.StatusInternalServerError, "保存抢占式模板失败: "+err.Error())
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": saved})
+}
+
+func (s *Server) deleteSpotTemplate(w http.ResponseWriter, data map[string]any) {
 	id := int64(number(data["id"], 0))
-	if id <= 0 {
-		s.error(w, 400, "无效的绑定 ID")
+	if err := s.Store.DeleteSpotTemplate(id); err != nil {
+		s.error(w, http.StatusInternalServerError, "删除抢占式模板失败")
 		return
 	}
-	if err := s.Store.DeleteDNSBinding(id); err != nil {
-		s.error(w, 500, "删除域名绑定失败: "+err.Error())
-		return
-	}
-	s.json(w, 200, map[string]any{"success": true})
+	s.json(w, http.StatusOK, map[string]any{"success": true})
 }
 
-func (s *Server) syncDNSBindings(w http.ResponseWriter, data map[string]any) {
-	accountID := int64(number(data["accountId"], 0))
-	cfg := s.dnsConfigFromSettings()
-	if cfg.Secret == "" || cfg.Domain == "" {
-		s.error(w, 400, "请先在 DDNS 配置中填写根域名与 DNS 凭据")
+func (s *Server) triggerSpotRebuild(w http.ResponseWriter, data map[string]any) {
+	id := int64(number(data["id"], 0))
+	tpl, err := s.Store.GetSpotTemplate(id)
+	if err != nil || tpl == nil {
+		s.error(w, http.StatusNotFound, "抢占式模板不存在")
 		return
 	}
-	bindings, err := s.Store.ListDNSBindings()
+	jobID := fmt.Sprintf("spot-manual-%d-%d", id, time.Now().UnixNano())
+	if err := s.Store.EnqueueJob(jobID, "rebuild_spot", strconv.FormatInt(id, 10), map[string]any{"templateId": id, "reason": "手动触发抢占式重建", "manual": true}); err != nil {
+		s.error(w, http.StatusConflict, "重建任务已存在或入队失败: "+err.Error())
+		return
+	}
+	s.json(w, http.StatusAccepted, map[string]any{"success": true, "jobId": jobID, "message": "已加入后台重建队列"})
+}
+
+// --- Rotation / Orchestration Groups ---
+
+func (s *Server) getRotationGroups(w http.ResponseWriter) {
+	list, err := s.Store.ListRotationGroups()
 	if err != nil {
-		s.error(w, 500, err.Error())
+		s.error(w, http.StatusInternalServerError, "读取编排组失败")
 		return
 	}
-	synced := 0
-	var errs []string
-	for _, b := range bindings {
-		if !b.Enabled || (accountID > 0 && b.AccountID != accountID) {
-			continue
-		}
-		a, accErr := s.Store.Account(b.AccountID, false)
-		if accErr != nil || a == nil {
-			continue
-		}
-		if a.InstanceStatus == "Stopped" || a.InstanceStatus == "Stopping" || a.SoftFuseState == "eip" {
-			errs = append(errs, b.Hostname+": 实例已停机或未联网，保留原解析未覆写")
-			continue
-		}
-		ip := a.PublicIP
-		if a.PublicIPMode == "eip" && a.EIPAddress != "" {
-			ip = a.EIPAddress
-		}
-		if err := notify.ValidatePublicIPv4(ip); err != nil {
-			errs = append(errs, b.Hostname+": 无有效公网 IP")
-			continue
-		}
-		bCfg := cfg
-		bCfg.Proxied = b.Proxied
-		if syncErr := notify.SyncARecord(rctx(), bCfg, b.Hostname, ip); syncErr != nil {
-			_ = s.Store.UpdateDNSBindingSync(b.ID, "", syncErr.Error())
-			errs = append(errs, b.Hostname+": "+syncErr.Error())
-		} else {
-			_ = s.Store.UpdateDNSBindingSync(b.ID, ip, "")
-			synced++
-		}
+	plans := map[int64]string{}
+	for _, v := range list {
+		plans[v.ID] = s.Store.GetSetting(fmt.Sprint("plan_", v.ID), "")
 	}
-	if len(errs) > 0 && synced == 0 {
-		s.error(w, 400, strings.Join(errs, "；"))
-		return
-	}
-	msg := fmt.Sprintf("已同步 %d 条 DNS 绑定", synced)
-	if len(errs) > 0 {
-		msg += "（部分跳过：" + strings.Join(errs, "；") + "）"
-	}
-	s.json(w, 200, map[string]any{"success": true, "synced": synced, "warnings": errs, "message": msg})
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": list, "plans": plans})
 }
 
-func (s *Server) dnsConfigFromSettings() notify.DNSConfig {
-	settings := s.Store.Settings()
-	provider := strings.ToLower(strings.TrimSpace(fallback(settings["ddns_provider"], "cloudflare")))
-	secret := ""
-	if provider == "cloudflare" {
-		secret, _ = s.Store.OpenSecret(settings["ddns_cf_token"])
-	} else {
-		secret, _ = s.Store.OpenSecret(settings["ddns_secret"])
+func (s *Server) saveRotationGroup(w http.ResponseWriter, data map[string]any) {
+	raw, _ := json.Marshal(data)
+	var group app.RotationGroup
+	if err := json.Unmarshal(raw, &group); err != nil {
+		s.error(w, http.StatusBadRequest, "编排组参数无效")
+		return
 	}
-	return notify.DNSConfig{
-		Provider: provider,
-		Domain:   strings.Trim(strings.ToLower(strings.TrimSpace(settings["ddns_domain"])), "."),
-		AccessID: strings.TrimSpace(settings["ddns_access_id"]),
-		Secret:   strings.TrimSpace(secret),
-		ZoneID:   strings.TrimSpace(settings["ddns_cf_zone_id"]),
-		Proxied:  settings["ddns_cf_proxied"] == "1",
+	saved, err := s.Store.SaveRotationGroup(group)
+	if err != nil {
+		s.error(w, http.StatusBadRequest, err.Error())
+		return
 	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": saved})
 }
 
-func (s *Server) syncAccountDNS(ctx context.Context, a app.Account) {
-	if a.InstanceStatus == "Stopped" || a.InstanceStatus == "Stopping" || a.SoftFuseState == "eip" {
+func (s *Server) deleteRotationGroup(w http.ResponseWriter, data map[string]any) {
+	id := int64(number(data["id"], 0))
+	if err := s.Store.DeleteRotationGroup(id); err != nil {
+		s.error(w, http.StatusInternalServerError, "删除编排组失败")
 		return
 	}
-	ip := a.PublicIP
-	if a.PublicIPMode == "eip" && a.EIPAddress != "" {
-		ip = a.EIPAddress
-	}
-	if notify.ValidatePublicIPv4(ip) != nil {
-		return
-	}
-	cfg := s.dnsConfigFromSettings()
-	if cfg.Secret == "" || cfg.Domain == "" {
-		return
-	}
-	bindings, err := s.Store.ListDNSBindingsByAccount(a.ID)
-	if err == nil {
-		for _, b := range bindings {
-			if !b.Enabled {
-				continue
-			}
-			bCfg := cfg
-			bCfg.Proxied = b.Proxied
-			if syncErr := notify.SyncARecord(ctx, bCfg, b.Hostname, ip); syncErr != nil {
-				_ = s.Store.UpdateDNSBindingSync(b.ID, "", syncErr.Error())
-			} else {
-				_ = s.Store.UpdateDNSBindingSync(b.ID, ip, "")
-			}
-		}
-	}
-	if s.Store.GetSetting("ddns_enabled", "0") == "1" {
-		accounts, _ := s.Store.LoadAccounts(false)
-		groups, _ := s.Store.LoadGroups()
-		groupRemark := ""
-		for _, g := range groups {
-			if g.GroupKey == a.GroupKey {
-				groupRemark = g.Remark
-				break
-			}
-		}
-		fqdn := notify.AutoDDNSRecordName(cfg.Domain, groupRemark, a, accounts)
-		if syncErr := notify.SyncARecord(ctx, cfg, fqdn, ip); syncErr != nil {
-			s.Store.AddLog("warning", "DDNS 同步失败: "+syncErr.Error())
-		}
-	}
+	s.json(w, http.StatusOK, map[string]any{"success": true})
 }
 
-func (s *Server) listAPIKeys(w http.ResponseWriter) {
+func (s *Server) switchRotationGroup(w http.ResponseWriter, data map[string]any) {
+	id := int64(number(data["id"], 0))
+	note, err := s.helperWorker().SwitchRotationNow(rctx(), id)
+	if err != nil {
+		s.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "message": note})
+}
+
+// --- API Keys ---
+
+func (s *Server) getAPIKeys(w http.ResponseWriter) {
 	keys, err := s.Store.ListAPIKeys()
 	if err != nil {
-		s.error(w, 500, "读取 API Key 列表失败: "+err.Error())
+		s.error(w, http.StatusInternalServerError, "读取 API 密钥失败")
 		return
 	}
-	s.json(w, 200, map[string]any{"success": true, "data": keys})
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": keys})
 }
 
 func (s *Server) createAPIKey(w http.ResponseWriter, data map[string]any) {
-	key, raw, err := s.Store.CreateAPIKey(stringValue(data["name"]), fallback(stringValue(data["scope"]), "readonly"))
+	rawKey, rec, err := s.Store.CreateAPIKey(stringValue(data["name"]), stringValue(data["scopes"]))
 	if err != nil {
-		s.error(w, 400, err.Error())
+		s.error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.Store.AddLog("info", fmt.Sprintf("创建只读 API Key: %s (%s)", key.Name, key.KeyPrefix))
-	s.json(w, 200, map[string]any{"success": true, "key": key, "token": raw})
+	s.json(w, http.StatusOK, map[string]any{"success": true, "key": rawKey, "data": rec})
 }
 
-func (s *Server) deleteAPIKey(w http.ResponseWriter, data map[string]any) {
+func (s *Server) revokeAPIKey(w http.ResponseWriter, data map[string]any) {
 	id := int64(number(data["id"], 0))
-	if id <= 0 {
-		s.error(w, 400, "无效的 Key ID")
+	if err := s.Store.RevokeAPIKey(id); err != nil {
+		s.error(w, http.StatusInternalServerError, "吊销 API 密钥失败")
 		return
 	}
-	if err := s.Store.DeleteAPIKey(id); err != nil {
-		s.error(w, 500, "删除 API Key 失败: "+err.Error())
-		return
-	}
-	s.json(w, 200, map[string]any{"success": true})
+	s.json(w, http.StatusOK, map[string]any{"success": true})
 }
 
-func (s *Server) widgetSummary(w http.ResponseWriter, r *http.Request) {
-	rawKey := strings.TrimSpace(r.Header.Get("X-API-Key"))
-	if rawKey == "" {
-		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-		if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
-			rawKey = strings.TrimSpace(authHeader[7:])
+// --- Multi-device Sessions ---
+
+func (s *Server) getSessions(w http.ResponseWriter, r *http.Request) {
+	currentID := cookieID(r)
+	list, err := s.Store.ListSessions(currentID)
+	if err != nil {
+		s.error(w, http.StatusInternalServerError, "读取登录会话失败")
+		return
+	}
+	// Never expose raw session tokens in the response.
+	out := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		out = append(out, map[string]any{
+			"idPrefix":  item.IDPrefix,
+			"ip":        item.IP,
+			"userAgent": item.UserAgent,
+			"createdAt": item.CreatedAt,
+			"expiresAt": item.ExpiresAt,
+			"current":   item.Current,
+		})
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": out})
+}
+
+func (s *Server) revokeSession(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	prefix := stringValue(data["idPrefix"])
+	currentID := cookieID(r)
+	list, err := s.Store.ListSessions(currentID)
+	if err != nil {
+		s.error(w, http.StatusInternalServerError, "读取登录会话失败")
+		return
+	}
+	for _, item := range list {
+		if item.IDPrefix == prefix {
+			if item.Current {
+				s.error(w, http.StatusBadRequest, "不能在此处注销当前会话，请使用退出登录")
+				return
+			}
+			s.Store.DeleteSession(item.ID)
+			s.json(w, http.StatusOK, map[string]any{"success": true})
+			return
 		}
 	}
-	if _, ok := s.Store.VerifyAPIKey(rawKey); !ok {
-		s.error(w, http.StatusUnauthorized, "API Key 无效或已吊销")
+	s.error(w, http.StatusNotFound, "会话不存在")
+}
+
+func (s *Server) revokeOtherSessions(w http.ResponseWriter, r *http.Request) {
+	currentID := cookieID(r)
+	if err := s.Store.DeleteOtherSessions(currentID); err != nil {
+		s.error(w, http.StatusInternalServerError, "注销其他设备失败")
 		return
 	}
-	includeIP := r.URL.Query().Get("include_ip") == "1"
+	s.json(w, http.StatusOK, map[string]any{"success": true})
+}
+
+// --- Overview Charts ---
+
+func (s *Server) overviewCharts(w http.ResponseWriter, filter ...string) {
 	accounts, _ := s.Store.LoadAccounts(false)
 	groups, _ := s.Store.LoadGroups()
-	threshold := float64(numberString(s.Store.GetSetting("traffic_threshold", ""), 95))
-
-	totalTraffic := 0.0
-	totalQuota := 0.0
-	running := 0
-	stopped := 0
-	instances := make([]map[string]any, 0, len(accounts))
-	groupTotals := map[string]float64{}
-	for _, g := range groups {
-		groupTotals[g.GroupKey] = g.MaxTraffic
-		totalQuota += g.MaxTraffic
+	probes, _ := s.Store.ListProbes()
+	probeByAcc := map[int64]app.TrafficProbe{}
+	for _, p := range probes {
+		probeByAcc[p.AccountID] = p
 	}
+
+	var selected string
+	if len(filter) > 0 && filter[0] != "" {
+		for _, g := range groups {
+			if g.GroupKey == filter[0] {
+				selected = g.PoolID()
+				break
+			}
+		}
+	}
+	scopes := map[string]string{}
+	for _, g := range groups {
+		scopes[g.GroupKey] = g.PoolID()
+	}
+	hourlyAgg := map[string]float64{}
+	dailyAgg := map[string]float64{}
 	for _, a := range accounts {
-		if a.InstanceID == "" {
+		if (selected != "" && scopes[a.GroupKey] != selected) || a.TrafficAPIStatus == "fallback_cdt" {
 			continue
 		}
-		if a.InstanceStatus == "Running" {
-			running++
-		} else if a.InstanceStatus == "Stopped" {
-			stopped++
+		hist, err := s.Store.AccountHistory(a.ID)
+		if err != nil {
+			continue
 		}
-		totalTraffic += a.TrafficUsed
-		pct := 0.0
-		if a.MaxTraffic > 0 {
-			pct = a.TrafficUsed / a.MaxTraffic * 100
+		if h, ok := hist["history_24h"].([]map[string]any); ok {
+			for _, pt := range h {
+				key := stringValue(pt["full_time"])
+				if key != "" {
+					hourlyAgg[key] += numberFloat(pt["value"])
+				}
+			}
 		}
-		item := map[string]any{
-			"id":            a.ID,
-			"name":          accountDisplay(a),
-			"instanceId":    a.InstanceID,
-			"regionId":      a.RegionID,
-			"status":        a.InstanceStatus,
-			"trafficUsed":   a.TrafficUsed,
-			"maxTraffic":    a.MaxTraffic,
-			"usagePercent":  pct,
-			"softFuseState": a.SoftFuseState,
+		if d, ok := hist["history_30d"].([]map[string]any); ok {
+			for _, pt := range d {
+				key := stringValue(pt["date"])
+				if key != "" {
+					dailyAgg[key] += numberFloat(pt["value"])
+				}
+			}
 		}
-		if includeIP {
-			item["publicIp"] = a.PublicIP
-		}
-		instances = append(instances, item)
 	}
-	overallPercent := 0.0
-	if totalQuota > 0 {
-		overallPercent = totalTraffic / totalQuota * 100
+	hourlyKeys := make([]string, 0, len(hourlyAgg))
+	for k := range hourlyAgg {
+		hourlyKeys = append(hourlyKeys, k)
 	}
+	sort.Strings(hourlyKeys)
+	hourlySeries := make([]map[string]any, 0, len(hourlyKeys))
+	for _, k := range hourlyKeys {
+		label := k
+		if len(label) >= 16 {
+			label = label[11:16]
+		}
+		hourlySeries = append(hourlySeries, map[string]any{"time": label, "full_time": k, "value": hourlyAgg[k]})
+	}
+
+	dailyKeys := make([]string, 0, len(dailyAgg))
+	for k := range dailyAgg {
+		dailyKeys = append(dailyKeys, k)
+	}
+	sort.Strings(dailyKeys)
+	dailySeries := make([]map[string]any, 0, len(dailyKeys))
+	for _, k := range dailyKeys {
+		dailySeries = append(dailySeries, map[string]any{"date": k, "value": dailyAgg[k]})
+	}
+
+	accountBars := s.pools(groups, accounts, probeByAcc, time.Now())
 	s.json(w, http.StatusOK, map[string]any{
-		"success":        true,
-		"generatedAt":    time.Now().Unix(),
-		"lastRun":        s.Store.LastRun(),
-		"threshold":      threshold,
-		"instanceCount":  len(instances),
-		"runningCount":   running,
-		"stoppedCount":   stopped,
-		"accountGroups":  len(groups),
-		"totalTrafficGb": totalTraffic,
-		"totalQuotaGb":   totalQuota,
-		"usagePercent":   overallPercent,
-		"instances":      instances,
+		"success":      true,
+		"history_24h":  hourlySeries,
+		"history_30d":  dailySeries,
+		"account_bars": accountBars,
 	})
 }
 
-func remoteBackupSettings(m map[string]string) map[string]any {
-	lastAt, _ := strconv.ParseInt(m["remote_backup_last_at"], 10, 64)
-	return map[string]any{
-		"enabled":       settingBool(m["remote_backup_enabled"], false),
-		"type":          fallback(m["remote_backup_type"], "webdav"),
-		"interval_hours": numberString(m["remote_backup_interval_hours"], 24),
-		"retain":        numberString(m["remote_backup_retain"], 7),
-		"password":      masked(m["remote_backup_password"]),
-		"webdav_url":    m["remote_backup_webdav_url"],
-		"webdav_user":   m["remote_backup_webdav_user"],
-		"webdav_pass":   masked(m["remote_backup_webdav_pass"]),
-		"s3_endpoint":   m["remote_backup_s3_endpoint"],
-		"s3_region":     fallback(m["remote_backup_s3_region"], "us-east-1"),
-		"s3_bucket":     m["remote_backup_s3_bucket"],
-		"s3_prefix":     m["remote_backup_prefix"],
-		"s3_access_key": m["remote_backup_s3_access_key"],
-		"s3_secret_key": masked(m["remote_backup_s3_secret_key"]),
-		"last_at":       lastAt,
-		"last_status":   m["remote_backup_last_status"],
-		"last_error":    m["remote_backup_last_error"],
+// --- Scoped v1 REST API (for Scriptable / Android / iOS widgets & automation) ---
+
+func (s *Server) handleV1API(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/v1")
+	token := bearerOrHeaderToken(r)
+	switch {
+	case path == "/widget/summary" && r.Method == http.MethodGet:
+		if _, ok := s.Store.VerifyAPIKey(token, "widget"); !ok {
+			s.error(w, 401, "需要脱敏只读密钥")
+			return
+		}
+		s.widget(w)
+	case path == "/summary" && r.Method == http.MethodGet:
+		if _, ok := s.Store.VerifyAPIKey(token, "read"); !ok {
+			s.error(w, http.StatusUnauthorized, "API Key 无效或权限不足")
+			return
+		}
+		s.handleV1Summary(w)
+	case path == "/instances" && r.Method == http.MethodGet:
+		if _, ok := s.Store.VerifyAPIKey(token, "read"); !ok {
+			s.error(w, http.StatusUnauthorized, "API Key 无效或权限不足")
+			return
+		}
+		s.status(w)
+	case strings.HasPrefix(path, "/instances/") && strings.HasSuffix(path, "/action") && r.Method == http.MethodPost:
+		if _, ok := s.Store.VerifyAPIKey(token, "control"); !ok {
+			s.error(w, http.StatusForbidden, "需要 control 权限的 API Key")
+			return
+		}
+		rawID := strings.TrimSuffix(strings.TrimPrefix(path, "/instances/"), "/action")
+		id, err := strconv.ParseInt(rawID, 10, 64)
+		if err != nil || id <= 0 {
+			s.error(w, http.StatusBadRequest, "实例 ID 无效")
+			return
+		}
+		data, err := readJSON(r)
+		if err != nil {
+			s.error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		data["accountId"] = id
+		if stringValue(data["action"]) == "reboot" {
+			s.rebootInstance(w, data)
+			return
+		}
+		s.control(w, data)
+	default:
+		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) handleV1Summary(w http.ResponseWriter) {
+	accounts, _ := s.Store.LoadAccounts(false)
+	groups, _ := s.Store.LoadGroups()
+	probes, _ := s.Store.ListProbes()
+	probeByAcc := map[int64]app.TrafficProbe{}
+	onlineProbes := 0
+	for _, p := range probes {
+		probeByAcc[p.AccountID] = p
+		if p.Online {
+			onlineProbes++
+		}
+	}
+	running, stopped := 0, 0
+	for _, a := range accounts {
+		switch a.InstanceStatus {
+		case "Running":
+			running++
+		case "Stopped":
+			stopped++
+		}
+	}
+	cycle := app.BillingNow(time.Now()).Format("2006-01")
+	accountSummaries := make([]map[string]any, 0, len(groups))
+	for _, p := range s.pools(groups, accounts, probeByAcc, time.Now()) {
+		var g app.AccountGroup
+		for _, group := range groups {
+			if group.GroupKey == p.GroupKey {
+				g = group
+				break
+			}
+		}
+		used, cdt, cms, probeGB := p.Used, p.CDT, p.CMS, p.Probe
+		var balance, monthlyCost any
+		currency := map[bool]string{true: "USD", false: "CNY"}[g.SiteType == "international"]
+		bssScope := g.AccessKeyID + "|" + g.SiteType
+		if cached, ok := s.Store.GetSharedBillingCache(bssScope, "balance", "", 24*time.Hour); ok {
+			balance = cached["balance"]
+			if c := stringValue(cached["currency"]); c != "" {
+				currency = c
+			}
+		}
+		if cached, ok := s.Store.GetSharedBillingCache(bssScope, "bill_overview", cycle, 24*time.Hour); ok {
+			monthlyCost = cached["monthly_cost"]
+		}
+		accountSummaries = append(accountSummaries, map[string]any{
+			"name":   p.Name,
+			"region": p.Region, "members": p.Members, "available": p.Available, "today": p.Today, "yesterday": p.Yesterday, "daily_budget": p.DailyBudget,
+			"used_gb":      used,
+			"cdt_gb":       cdt,
+			"cms_gb":       cms,
+			"probe_gb":     probeGB,
+			"quota_gb":     p.Max,
+			"percent":      p.Percent,
+			"balance":      balance,
+			"monthly_cost": monthlyCost,
+			"currency":     currency,
+		})
+	}
+	s.json(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"app_name":       s.Store.GetSetting("app_name", "ECS 控制台"),
+		"billing_month":  cycle,
+		"instance_total": len(accounts),
+		"running":        running,
+		"stopped":        stopped,
+		"online_probes":  onlineProbes,
+		"last_run":       s.Store.LastRun(),
+		"accounts":       accountSummaries,
+	})
+}
+
+func cdtScopeKey(accessKeyID, region string) string {
+	return app.PoolKey(accessKeyID, region)
+}
+
+func (s *Server) clientForAccount(a app.Account) cloud.Client {
+	if s.CloudFactory != nil {
+		return s.CloudFactory(a)
+	}
+	return s.Cloud
 }

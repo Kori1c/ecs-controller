@@ -2,7 +2,6 @@ package cloud
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -23,54 +22,98 @@ type EIPAllocateOptions struct {
 	ClientToken        string
 }
 
-type EIPProfileClient interface {
+type EIPReplacementClient interface {
 	InspectEIPProfile(ctx context.Context, region, allocationID string) (*app.EIPProfile, error)
 	AllocateEIPWithProfile(ctx context.Context, opts EIPAllocateOptions) (allocationID, ipAddress string, err error)
 	AddCommonBandwidthPackageIP(ctx context.Context, region, packageID, allocationID string) error
 	RemoveCommonBandwidthPackageIP(ctx context.Context, region, packageID, allocationID string) error
 }
 
-type SoftFuseClient interface {
-	DescribeInstanceSecurityGroups(ctx context.Context, region, instanceID string) (vpcID string, sgIDs []string, err error)
-	EnsureBlockSecurityGroup(ctx context.Context, region, vpcID string) (sgID string, err error)
-	ModifyInstanceSecurityGroups(ctx context.Context, region, instanceID string, sgIDs []string) error
-}
-
-type SoftFuseBackup struct {
-	AllocationID string   `json:"allocation_id,omitempty"`
-	IP           string   `json:"ip,omitempty"`
-	VPCID        string   `json:"vpc_id,omitempty"`
-	OrigSGs      []string `json:"orig_sgs,omitempty"`
-	BlockSGID    string   `json:"block_sg_id,omitempty"`
-}
-
 // IsStopChargingUnsupported reports whether a StopInstance failure came from
-// Aliyun rejecting economical stop (StopCharging) rather than a network timeout
-// or cancellation where replaying would be unsafe.
+// Aliyun rejecting economical stop (StopCharging) on this instance, rather than
+// a transport/network timeout where replaying would be unsafe.
 func IsStopChargingUnsupported(err error) bool {
 	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return false
 	}
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr == nil {
+	if errors.As(err, &apiErr) {
+		code := strings.ToLower(apiErr.Code)
+		msg := strings.ToLower(apiErr.Message)
+		for _, kw := range []string{
+			"nostock", "chargetypeviolation", "unsupportedfeature",
+			"stopcharging", "economical", "stoppedmode",
+			"operationdenied.nostock", "operationdenied.chargetype",
+		} {
+			if strings.Contains(code, kw) || strings.Contains(msg, kw) {
+				return true
+			}
+		}
 		return false
 	}
-	code := strings.ToLower(apiErr.Code)
-	msg := strings.ToLower(apiErr.Message)
-	for _, kw := range []string{
-		"nostock", "chargetypeviolation", "unsupportedfeature",
-		"stopcharging", "economical", "stoppedmode",
-	} {
-		if strings.Contains(code, kw) || strings.Contains(msg, kw) {
+	lower := strings.ToLower(err.Error())
+	for _, kw := range []string{"stopcharging", "economicalmode", "operationdenied.nostock", "chargetypeviolation", "不支持节省停机"} {
+		if strings.Contains(lower, kw) {
 			return true
 		}
 	}
 	return false
 }
 
+// StopWithPreferredMode stops an instance with preferredMode (or globalFallback when empty).
+// If preferredMode is StopCharging and Aliyun explicitly rejects StopCharging on this instance,
+// it falls back once to KeepCharging and returns (actualMode, fellBack, err).
+func StopWithPreferredMode(ctx context.Context, client Client, region, instanceID, preferredMode, globalFallback string, forceStop bool) (string, bool, error) {
+	mode := strings.TrimSpace(preferredMode)
+	if mode != "StopCharging" && mode != "KeepCharging" {
+		mode = strings.TrimSpace(globalFallback)
+	}
+	if mode != "StopCharging" && mode != "KeepCharging" {
+		mode = "KeepCharging"
+	}
+	callStop := func(m string) error {
+		if adv, ok := client.(AdvancedInstanceClient); ok {
+			return adv.StopInstanceWithOptions(ctx, region, instanceID, m, forceStop)
+		}
+		return client.StopInstance(ctx, region, instanceID, m)
+	}
+	err := callStop(mode)
+	if err != nil && mode == "StopCharging" && IsStopChargingUnsupported(err) {
+		fbErr := callStop("KeepCharging")
+		if fbErr == nil {
+			return "KeepCharging", true, nil
+		}
+		return "KeepCharging", true, fbErr
+	}
+	return mode, false, err
+}
+
+func boolField(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return strings.EqualFold(strings.TrimSpace(x), "true") || strings.TrimSpace(x) == "1"
+	case float64:
+		return x != 0
+	default:
+		return false
+	}
+}
+
+func positiveMbpsOr(raw, fallback string) string {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return strconv.Itoa(n)
+}
+
 func (s *Service) InspectEIPProfile(ctx context.Context, region, allocationID string) (*app.EIPProfile, error) {
-	if strings.TrimSpace(allocationID) == "" {
-		return nil, fmt.Errorf("EIP AllocationId 不能为空")
+	region = strings.TrimSpace(region)
+	allocationID = strings.TrimSpace(allocationID)
+	if region == "" || allocationID == "" {
+		return nil, fmt.Errorf("缺少地域或 EIP AllocationId")
 	}
 	data, err := s.EIP.Call(ctx, "DescribeEipAddresses", map[string]string{
 		"RegionId":     region,
@@ -79,260 +122,181 @@ func (s *Service) InspectEIPProfile(ctx context.Context, region, allocationID st
 	if err != nil {
 		return nil, err
 	}
-	rows := mapsAt(data, "EipAddresses.EipAddress")
-	for _, row := range rows {
-		if id := firstString(row, "AllocationId"); id != "" && id != allocationID {
-			continue
+	var matched map[string]any
+	for _, row := range mapsAt(data, "EipAddresses.EipAddress") {
+		if firstString(row, "AllocationId") == allocationID {
+			matched = row
+			break
 		}
-		delProt := strings.EqualFold(firstString(row, "DeletionProtection"), "true")
-		return &app.EIPProfile{
-			AllocationID:       allocationID,
-			IPAddress:          firstString(row, "IpAddress"),
-			RegionID:           fallbackString(firstString(row, "RegionId"), region),
-			ISP:                firstString(row, "ISP", "Isp"),
-			Netmode:            firstString(row, "Netmode"),
-			InternetChargeType: firstString(row, "InternetChargeType"),
-			InstanceChargeType: firstString(row, "InstanceChargeType", "ChargeType"),
-			Bandwidth:          firstInt(row, "Bandwidth"),
-			ResourceGroupID:    firstString(row, "ResourceGroupId"),
-			Name:               firstString(row, "Name"),
-			BandwidthPackageID: firstString(row, "BandwidthPackageId"),
-			DeletionProtection: delProt,
-		}, nil
 	}
-	return nil, fmt.Errorf("未找到 EIP %s 信息", allocationID)
+	if matched == nil {
+		return nil, fmt.Errorf("云端未找到 EIP %s", allocationID)
+	}
+
+	isp := firstString(matched, "ISP", "Isp")
+	if isp == "" {
+		isp = "BGP"
+	}
+	netmode := firstString(matched, "Netmode")
+	if netmode == "" {
+		netmode = "public"
+	}
+	chargeType := firstString(matched, "ChargeType")
+	if chargeType == "" {
+		chargeType = "PostPaid"
+	}
+	internetCharge := firstString(matched, "InternetChargeType")
+	if internetCharge == "" {
+		internetCharge = "PayByTraffic"
+	}
+	bw := positiveMbpsOr(firstString(matched, "Bandwidth"), "100")
+	eipBw := firstString(matched, "EipBandwidth")
+	pkgID := firstString(matched, "BandwidthPackageId")
+
+	allocBw := bw
+	if pkgID != "" {
+		// When an EIP is inside a CommonBandwidthPackage, Bandwidth reflects the package
+		// ceiling whereas EipBandwidth holds its standalone allocation bandwidth.
+		allocBw = positiveMbpsOr(eipBw, "5")
+	}
+
+	prof := &app.EIPProfile{
+		AllocationID:              allocationID,
+		IPAddress:                 firstString(matched, "IpAddress"),
+		RegionID:                  firstString(matched, "RegionId"),
+		ISP:                       isp,
+		InternetChargeType:        internetCharge,
+		ChargeType:                chargeType,
+		Bandwidth:                 bw,
+		AllocBandwidth:            allocBw,
+		Netmode:                   netmode,
+		Name:                      firstString(matched, "Name"),
+		ResourceGroupID:           firstString(matched, "ResourceGroupId"),
+		DeletionProtection:        boolField(matched["DeletionProtection"]),
+		Status:                    firstString(matched, "Status"),
+		InstanceID:                firstString(matched, "InstanceId"),
+		InstanceType:              firstString(matched, "InstanceType"),
+		BandwidthPackageID:        pkgID,
+		BandwidthPackageBandwidth: firstString(matched, "BandwidthPackageBandwidth"),
+		HasReservationData:        boolField(matched["HasReservationData"]),
+	}
+	if prof.RegionID == "" {
+		prof.RegionID = region
+	}
+
+	if pkgID != "" && s.VPC != nil {
+		if pkgData, pkgErr := s.VPC.Call(ctx, "DescribeCommonBandwidthPackages", map[string]string{
+			"RegionId":           region,
+			"BandwidthPackageId": pkgID,
+		}); pkgErr == nil {
+			pkgs := mapsAt(pkgData, "CommonBandwidthPackages.CommonBandwidthPackage")
+			if len(pkgs) == 0 {
+				pkgs = mapsAt(pkgData, "CommonBandwidthPackages")
+			}
+			for _, p := range pkgs {
+				if firstString(p, "BandwidthPackageId") == pkgID {
+					prof.BandwidthPackageName = firstString(p, "Name")
+					if pbw := firstString(p, "Bandwidth"); pbw != "" {
+						prof.BandwidthPackageBandwidth = pbw
+					}
+					prof.BandwidthPackageChargeType = firstString(p, "InternetChargeType")
+					break
+				}
+			}
+		}
+	}
+	return prof, nil
 }
 
 func (s *Service) AllocateEIPWithProfile(ctx context.Context, opts EIPAllocateOptions) (string, string, error) {
+	bw := positiveMbpsOr(opts.Bandwidth, "5")
+	charge := strings.TrimSpace(opts.InternetChargeType)
+	if charge == "" {
+		charge = "PayByTraffic"
+	}
+	instCharge := strings.TrimSpace(opts.InstanceChargeType)
+	if instCharge == "" {
+		instCharge = "PostPaid"
+	}
 	params := map[string]string{
-		"RegionId":           opts.RegionID,
-		"InternetChargeType": fallbackString(opts.InternetChargeType, "PayByTraffic"),
-		"Bandwidth":          fallbackString(opts.Bandwidth, "100"),
+		"RegionId":           strings.TrimSpace(opts.RegionID),
+		"Bandwidth":          bw,
+		"InternetChargeType": charge,
+		"InstanceChargeType": instCharge,
 	}
-	if opts.ISP != "" {
-		params["ISP"] = opts.ISP
+	if strings.TrimSpace(opts.ISP) != "" {
+		params["ISP"] = strings.TrimSpace(opts.ISP)
 	}
-	if opts.Netmode != "" {
-		params["Netmode"] = opts.Netmode
+	if strings.TrimSpace(opts.Netmode) != "" {
+		params["Netmode"] = strings.TrimSpace(opts.Netmode)
 	}
-	if opts.InstanceChargeType != "" {
-		params["InstanceChargeType"] = opts.InstanceChargeType
+	if strings.TrimSpace(opts.ResourceGroupID) != "" {
+		params["ResourceGroupId"] = strings.TrimSpace(opts.ResourceGroupID)
 	}
-	if opts.ResourceGroupID != "" {
-		params["ResourceGroupId"] = opts.ResourceGroupID
+	if strings.TrimSpace(opts.Name) != "" {
+		params["Name"] = strings.TrimSpace(opts.Name)
 	}
-	if opts.Name != "" {
-		params["Name"] = opts.Name
-	}
-	if opts.ClientToken != "" {
-		params["ClientToken"] = opts.ClientToken
+	if strings.TrimSpace(opts.ClientToken) != "" {
+		params["ClientToken"] = strings.TrimSpace(opts.ClientToken)
 	}
 	result, err := s.EIP.Call(ctx, "AllocateEipAddress", params)
 	if err != nil {
 		return "", "", err
 	}
-	return stringValue(result["AllocationId"]), stringValue(result["EipAddress"]), nil
+	allocID := stringValue(result["AllocationId"])
+	ip := stringValue(result["EipAddress"])
+	if allocID == "" {
+		return "", "", fmt.Errorf("AllocateEipAddress 未返回 AllocationId")
+	}
+	return allocID, ip, nil
 }
 
 func (s *Service) AddCommonBandwidthPackageIP(ctx context.Context, region, packageID, allocationID string) error {
 	if packageID == "" || allocationID == "" {
 		return nil
 	}
-	_, err := s.EIP.Call(ctx, "AddCommonBandwidthPackageIp", map[string]string{
-		"RegionId":           region,
-		"BandwidthPackageId": packageID,
-		"IpInstanceId":       allocationID,
+	rpc := s.VPC
+	if rpc == nil {
+		rpc = s.EIP
+	}
+	_, err := rpc.Call(ctx, "AddCommonBandwidthPackageIp", map[string]string{
+		"RegionId":           strings.TrimSpace(region),
+		"BandwidthPackageId": strings.TrimSpace(packageID),
+		"IpInstanceId":       strings.TrimSpace(allocationID),
+		"IpType":             "EIP",
 	})
-	return err
+	if err != nil {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "already") || strings.Contains(lower, "exist") {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Service) RemoveCommonBandwidthPackageIP(ctx context.Context, region, packageID, allocationID string) error {
 	if packageID == "" || allocationID == "" {
 		return nil
 	}
-	_, err := s.EIP.Call(ctx, "RemoveCommonBandwidthPackageIp", map[string]string{
-		"RegionId":           region,
-		"BandwidthPackageId": packageID,
-		"IpInstanceId":       allocationID,
-	})
-	return err
-}
-
-func (s *Service) DescribeInstanceSecurityGroups(ctx context.Context, region, instanceID string) (string, []string, error) {
-	data, err := s.ECS.Call(ctx, "DescribeInstances", map[string]string{
-		"RegionId":    region,
-		"InstanceIds": `["` + instanceID + `"]`,
+	rpc := s.VPC
+	if rpc == nil {
+		rpc = s.EIP
+	}
+	_, err := rpc.Call(ctx, "RemoveCommonBandwidthPackageIp", map[string]string{
+		"RegionId":           strings.TrimSpace(region),
+		"BandwidthPackageId": strings.TrimSpace(packageID),
+		"IpInstanceId":       strings.TrimSpace(allocationID),
 	})
 	if err != nil {
-		return "", nil, err
-	}
-	rows := mapsAt(data, "Instances.Instance")
-	if len(rows) == 0 {
-		return "", nil, fmt.Errorf("未找到实例 %s", instanceID)
-	}
-	row := rows[0]
-	vpcID := firstNestedString(row, "VpcAttributes", "VpcId")
-	sgIDs := stringSliceAt(row, "SecurityGroupIds.SecurityGroupId")
-	if len(sgIDs) == 0 {
-		return vpcID, nil, fmt.Errorf("实例 %s 未绑定安全组", instanceID)
-	}
-	return vpcID, sgIDs, nil
-}
-
-const softFuseSecurityGroupName = "ecs-controller-soft-fuse"
-
-func (s *Service) EnsureBlockSecurityGroup(ctx context.Context, region, vpcID string) (string, error) {
-	if region == "" || vpcID == "" {
-		return "", fmt.Errorf("缺少 VPC 或区域参数")
-	}
-	data, err := s.ECS.Call(ctx, "DescribeSecurityGroups", map[string]string{
-		"RegionId":          region,
-		"VpcId":             vpcID,
-		"SecurityGroupName": softFuseSecurityGroupName,
-	})
-	if err == nil {
-		for _, sg := range mapsAt(data, "SecurityGroups.SecurityGroup") {
-			if firstString(sg, "SecurityGroupName") == softFuseSecurityGroupName {
-				if id := firstString(sg, "SecurityGroupId"); id != "" {
-					return id, nil
-				}
-			}
-		}
-	}
-	created, err := s.ECS.Call(ctx, "CreateSecurityGroup", map[string]string{
-		"RegionId":          region,
-		"VpcId":             vpcID,
-		"SecurityGroupName": softFuseSecurityGroupName,
-		"Description":       "Auto created by ecs-controller for non-destructive outbound traffic fuse",
-	})
-	if err != nil {
-		return "", err
-	}
-	sgID := stringValue(created["SecurityGroupId"])
-	if sgID == "" {
-		return "", fmt.Errorf("创建阻断安全组失败")
-	}
-	// Block all outbound IPv4/IPv6 traffic so traffic billing stops immediately
-	// while keeping the ECS instance powered on.
-	_, err = s.ECS.Call(ctx, "AuthorizeSecurityGroupEgress", map[string]string{
-		"RegionId":        region,
-		"SecurityGroupId": sgID,
-		"IpProtocol":      "all",
-		"PortRange":       "-1/-1",
-		"DestCidrIp":      "0.0.0.0/0",
-		"Policy":          "drop",
-		"Priority":        "1",
-		"NicType":         "intranet",
-	})
-	if err != nil {
-		return "", fmt.Errorf("配置阻断安全组出站规则失败: %w", err)
-	}
-	_, _ = s.ECS.Call(ctx, "AuthorizeSecurityGroupEgress", map[string]string{
-		"RegionId":        region,
-		"SecurityGroupId": sgID,
-		"IpProtocol":      "all",
-		"PortRange":       "-1/-1",
-		"Ipv6DestCidrIp":  "::/0",
-		"Policy":          "drop",
-		"Priority":        "1",
-		"NicType":         "intranet",
-	})
-	return sgID, nil
-}
-
-func (s *Service) ModifyInstanceSecurityGroups(ctx context.Context, region, instanceID string, sgIDs []string) error {
-	if len(sgIDs) == 0 {
-		return fmt.Errorf("安全组列表不能为空")
-	}
-	params := map[string]string{
-		"RegionId":   region,
-		"InstanceId": instanceID,
-	}
-	for i, sg := range sgIDs {
-		params["SecurityGroupIds."+strconv.Itoa(i+1)] = sg
-	}
-	_, err := s.ECS.Call(ctx, "ModifyInstanceAttribute", params)
-	return err
-}
-
-// RestoreSoftFuse undoes an EIP or SecurityGroup soft-fuse on an instance and
-// returns the restored public IP (when EIP was re-associated) or "".
-func RestoreSoftFuse(ctx context.Context, client Client, account app.Account) (restoredIP string, summary string, err error) {
-	var backup SoftFuseBackup
-	if account.SoftFusePayload != "" {
-		_ = json.Unmarshal([]byte(account.SoftFusePayload), &backup)
-	}
-	switch account.SoftFuseState {
-	case "eip":
-		allocID := backup.AllocationID
-		if allocID == "" {
-			allocID = account.EIPAllocationID
-		}
-		if allocID == "" {
-			return "", "", fmt.Errorf("缺少软熔断前记录的 EIP AllocationId")
-		}
-		if err := client.AssociateEIP(ctx, account.RegionID, allocID, account.InstanceID); err != nil {
-			return "", "", err
-		}
-		restoredIP = backup.IP
-		if restoredIP == "" {
-			restoredIP = account.EIPAddress
-		}
-		return restoredIP, fmt.Sprintf("已重新绑定 EIP %s", fallbackString(restoredIP, allocID)), nil
-	case "sg":
-		sgClient, ok := client.(SoftFuseClient)
-		if !ok {
-			return "", "", fmt.Errorf("当前云客户端不支持安全组恢复")
-		}
-		if len(backup.OrigSGs) == 0 {
-			return "", "", fmt.Errorf("缺少软熔断前记录的原始安全组列表")
-		}
-		if err := sgClient.ModifyInstanceSecurityGroups(ctx, account.RegionID, account.InstanceID, backup.OrigSGs); err != nil {
-			return "", "", err
-		}
-		return "", fmt.Sprintf("已恢复原始安全组 (%d 个)", len(backup.OrigSGs)), nil
-	default:
-		return "", "", nil
-	}
-}
-
-func fallbackString(val, fallback string) string {
-	if strings.TrimSpace(val) != "" {
-		return val
-	}
-	return fallback
-}
-
-func firstNestedString(root map[string]any, parent, key string) string {
-	nested, ok := root[parent].(map[string]any)
-	if !ok {
-		return ""
-	}
-	return firstString(nested, key)
-}
-
-func stringSliceAt(root map[string]any, path string) []string {
-	parts := strings.Split(path, ".")
-	var cur any = root
-	for _, p := range parts {
-		m, ok := cur.(map[string]any)
-		if !ok {
+		if IsNotFound(err) {
 			return nil
 		}
-		cur = m[p]
-	}
-	items, ok := cur.([]any)
-	if !ok {
-		if s := stringValue(cur); s != "" && s != "<nil>" {
-			return []string{s}
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "notfound") || strings.Contains(lower, "not exist") || strings.Contains(lower, "not in") {
+			return nil
 		}
-		return nil
+		return err
 	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		if s := stringValue(item); s != "" && s != "<nil>" {
-			out = append(out, s)
-		}
-	}
-	return out
+	return nil
 }

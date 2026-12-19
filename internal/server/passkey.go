@@ -58,8 +58,7 @@ func (s *Server) passkeyWebAuthn(r *http.Request) (*webauthn.WebAuthn, error) {
 		return nil, fmt.Errorf("WebAuthn 请求缺少主机名")
 	}
 
-	// Use the browser-facing host and protocol forwarded by a trusted reverse
-	// proxy. Direct peers cannot spoof forwarded headers.
+	// Use the browser-facing host and protocol forwarded by a trusted reverse proxy.
 	rpID := hostWithoutPort(host)
 	origins := []string{s.requestOrigin(r, host)}
 
@@ -247,7 +246,7 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Store.ClearLoginFailures(ip)
-	s.createSession(w)
+	s.createSession(w, r)
 	s.json(w, http.StatusOK, map[string]any{"success": true})
 }
 
@@ -307,7 +306,7 @@ func (s *Server) forwardedHost(r *http.Request) string {
 func (s *Server) requestOrigin(r *http.Request, host string) string {
 	scheme := ""
 	if s.isTrustedProxy(r) {
-		scheme = strings.ToLower(firstForwardedValue(r.Header.Get("X-Forwarded-Proto")))
+		scheme = firstForwardedValue(r.Header.Get("X-Forwarded-Proto"))
 	}
 	if scheme != "http" && scheme != "https" {
 		scheme = "http"

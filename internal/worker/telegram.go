@@ -156,7 +156,7 @@ func (w *Worker) handleTelegramCallback(ctx context.Context, client *notify.Tele
 	action := data[1]
 	messageID := strconv.FormatInt(int64(numberValue(message["message_id"])), 10)
 	answer := ""
-	if action == "traffic" || action == "listrefresh" || action == "refreshall" || action == "refresh" || action == "start" || action == "stop" || action == "confirm" {
+	if action == "traffic" || action == "listrefresh" || action == "refreshall" || action == "refresh" || action == "start" || action == "stop" || action == "reboot" || action == "confirm" {
 		answer = "正在处理..."
 	}
 	_ = client.AnswerCallback(ctx, callbackID, answer)
@@ -200,7 +200,7 @@ func (w *Worker) handleTelegramCallback(ctx context.Context, client *notify.Tele
 			return edit("❌ 刷新失败："+err.Error(), w.instanceKeyboard(id, page))
 		}
 		return edit(w.telegramInstance(id), w.instanceKeyboard(id, page))
-	case "start", "stop":
+	case "start", "stop", "reboot":
 		id := int64(intValueAt(data, 2))
 		page := maxInt(1, intValueAt(data, 3))
 		if err := w.controlTelegramAccount(ctx, id, action); err != nil {
@@ -331,6 +331,25 @@ func (w *Worker) telegramTraffic(ctx context.Context) string {
 			instanceLine = fmt.Sprintf("🖥️ 实例流量：%.2f GB / %.2f GB", instanceTraffic, group.MaxTraffic)
 		}
 		lines = append(lines, "", "👤 "+firstNonEmpty(group.Remark, "未命名账号"), "📍 "+group.RegionID, cdtLine, instanceLine, fmt.Sprintf("📈 使用率：%.0f%%（取两者较高值）", percent), statusIconForTraffic(status)+" "+status)
+		if w.Store.GetSetting("enable_billing", "0") == "1" {
+			scopeKey := group.AccessKeyID + "|" + group.SiteType
+			cycle := app.BillingNow(time.Now()).Format("2006-01")
+			currency := map[bool]string{true: "USD", false: "CNY"}[group.SiteType == "international"]
+			bal, hasBal := 0.0, false
+			cost, hasCost := 0.0, false
+			if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "balance", "", 24*time.Hour); ok {
+				bal, hasBal = numberValue(cached["balance"]), true
+				if c := stringValue(cached["currency"]); c != "" {
+					currency = c
+				}
+			}
+			if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "bill_overview", cycle, 24*time.Hour); ok {
+				cost, hasCost = numberValue(cached["monthly_cost"]), true
+			}
+			if hasBal || hasCost {
+				lines = append(lines, fmt.Sprintf("💰 余额：%.2f %s  ·  本月：%.2f %s", bal, currency, cost, currency))
+			}
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -458,6 +477,11 @@ func (w *Worker) refreshTelegramAccount(ctx context.Context, id int64) error {
 	}
 	now := time.Now()
 	a.LastSeenAt, a.MissingCount, a.MissingSince, a.CloudPresence = now.Unix(), 0, 0, "present"
+	month := app.BillingNow(now).Format("2006-01")
+	if a.TrafficBillingMonth != "" && a.TrafficBillingMonth != month {
+		a.TrafficUsed = 0
+	}
+	a.TrafficBillingMonth = month
 	traffic, trafficStatus, trafficMessage, trafficErr := w.refreshTraffic(ctx, client, *a, now)
 	if trafficErr == nil {
 		a.TrafficUsed = traffic
@@ -473,7 +497,7 @@ func (w *Worker) refreshTelegramAccount(ctx context.Context, id int64) error {
 		a.ProtectionSuspended = true
 		a.ProtectionSuspendReason = "traffic_api_error"
 	}
-	if err := w.Store.UpsertAccount(*a); err != nil {
+	if err := w.Store.SaveObservation(*a); err != nil {
 		return err
 	}
 	if trafficErr != nil {
@@ -542,6 +566,8 @@ func groupTrafficUsed(accounts []app.Account) map[string]float64 {
 }
 
 func (w *Worker) controlTelegramAccount(ctx context.Context, id int64, action string) error {
+	w.Store.ActionMu.Lock()
+	defer w.Store.ActionMu.Unlock()
 	a, err := w.Store.Account(id, false)
 	if err != nil {
 		return fmt.Errorf("实例不存在")
@@ -561,11 +587,25 @@ func (w *Worker) controlTelegramAccount(ctx context.Context, id int64, action st
 		if err == nil {
 			a.InstanceStatus = "Starting"
 		}
+	} else if action == "reboot" {
+		if a.InstanceStatus != "Running" {
+			return fmt.Errorf("当前状态为 %s", statusLabel(a.InstanceStatus))
+		}
+		adv, ok := client.(cloud.AdvancedInstanceClient)
+		if !ok {
+			return fmt.Errorf("当前云客户端不支持重启")
+		}
+		err = adv.RebootInstance(ctx, a.RegionID, a.InstanceID, false)
+		if err == nil {
+			a.InstanceStatus = "Starting"
+		}
 	} else {
 		if a.InstanceStatus != "Running" {
 			return fmt.Errorf("当前状态为 %s", statusLabel(a.InstanceStatus))
 		}
-		err = client.StopInstance(ctx, a.RegionID, a.InstanceID, "KeepCharging")
+		shutdownMode := w.Store.GetSetting("shutdown_mode", "KeepCharging")
+		forceStop := w.Store.GetSetting("force_stop", "0") == "1"
+		err = w.stopWithMode(ctx, client, a.RegionID, a.InstanceID, shutdownMode, forceStop)
 		if err == nil {
 			a.InstanceStatus = "Stopping"
 		}
@@ -573,9 +613,14 @@ func (w *Worker) controlTelegramAccount(ctx context.Context, id int64, action st
 	if err != nil {
 		return err
 	}
-	a.AutoStartBlocked = action == "stop"
-	a.ScheduleStopActive = false
-	return w.Store.UpsertAccount(*a)
+	if action != "reboot" {
+		a.AutoStartBlocked = action == "stop"
+		if err := w.Store.SetAutoStartBlocked(a.ID, a.AutoStartBlocked); err != nil {
+			return err
+		}
+		a.ScheduleStopActive = false
+	}
+	return w.Store.SaveObservation(*a)
 }
 
 func (w *Worker) enqueueTelegramDelete(id int64) error {
@@ -760,10 +805,14 @@ func telegramUpdatedAt(timestamp int64) string {
 	return time.Unix(timestamp, 0).Format("01-02 15:04")
 }
 func actionLabel(action string) string {
-	if action == "start" {
+	switch action {
+	case "start":
 		return "开机"
+	case "reboot":
+		return "重启"
+	default:
+		return "停机"
 	}
-	return "停机"
 }
 func pageBounds(page, count, size int) (int, int) {
 	total := (count + size - 1) / size
@@ -830,7 +879,7 @@ func (w *Worker) instanceKeyboard(id int64, page ...int) map[string]any {
 	} else if a.InstanceStatus == "Stopped" {
 		keyboard = append(keyboard, []map[string]string{{"text": "🚀 开机", "callback_data": fmt.Sprintf("m:start:%d:%d", id, currentPage)}, {"text": "🔄 刷新", "callback_data": fmt.Sprintf("m:refresh:%d:%d", id, currentPage)}})
 	} else if a.InstanceStatus == "Running" {
-		keyboard = append(keyboard, []map[string]string{{"text": "🛑 停机", "callback_data": fmt.Sprintf("m:stop:%d:%d", id, currentPage)}, {"text": "🔄 刷新", "callback_data": fmt.Sprintf("m:refresh:%d:%d", id, currentPage)}})
+		keyboard = append(keyboard, []map[string]string{{"text": "🛑 停机", "callback_data": fmt.Sprintf("m:stop:%d:%d", id, currentPage)}, {"text": "🔁 重启", "callback_data": fmt.Sprintf("m:reboot:%d:%d", id, currentPage)}, {"text": "🔄 刷新", "callback_data": fmt.Sprintf("m:refresh:%d:%d", id, currentPage)}})
 	} else {
 		keyboard = append(keyboard, []map[string]string{{"text": "🔄 刷新状态", "callback_data": fmt.Sprintf("m:refresh:%d:%d", id, currentPage)}})
 	}

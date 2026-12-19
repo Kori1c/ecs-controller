@@ -22,7 +22,17 @@ type CloudflareClient struct {
 }
 
 func NewCloudflareClient(token, zoneID, zoneName string) *CloudflareClient {
-	return &CloudflareClient{Token: strings.TrimSpace(token), ZoneID: strings.TrimSpace(zoneID), ZoneName: normalizeDomain(zoneName), BaseURL: "https://api.cloudflare.com/client/v4", HTTPClient: &http.Client{Timeout: 15 * time.Second}}
+	return &CloudflareClient{
+		Token:      strings.TrimSpace(token),
+		ZoneID:     strings.TrimSpace(zoneID),
+		ZoneName:   normalizeDomain(zoneName),
+		BaseURL:    "https://api.cloudflare.com/client/v4",
+		HTTPClient: &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+func CloudflareUpdate(ctx context.Context, token, zoneID, name, address string, proxied bool) error {
+	return CloudflareUpdateRecord(ctx, token, zoneID, "", name, address, proxied)
 }
 
 func CloudflareUpdateRecord(ctx context.Context, token, zoneID, zoneName, name, address string, proxied bool) error {
@@ -30,9 +40,20 @@ func CloudflareUpdateRecord(ctx context.Context, token, zoneID, zoneName, name, 
 	return client.Update(ctx, name, address, proxied)
 }
 
+func CloudflareDelete(ctx context.Context, token, zoneID, name string) error {
+	return CloudflareDeleteRecord(ctx, token, zoneID, "", name)
+}
+
 func CloudflareDeleteRecord(ctx context.Context, token, zoneID, zoneName, name string) error {
 	client := NewCloudflareClient(token, zoneID, zoneName)
 	return client.Delete(ctx, name)
+}
+
+// CloudflareSyncMultiA synchronizes one hostname to match an exact set of IPv4
+// addresses, supporting multi-instance DNS round-robin and failover eviction.
+func CloudflareSyncMultiA(ctx context.Context, token, zoneID, zoneName, name string, addresses []string, proxied bool) error {
+	client := NewCloudflareClient(token, zoneID, zoneName)
+	return client.SyncMultiA(ctx, name, addresses, proxied)
 }
 
 func (c *CloudflareClient) Update(ctx context.Context, name, address string, proxied bool) error {
@@ -47,7 +68,14 @@ func (c *CloudflareClient) Update(ctx context.Context, name, address string, pro
 	if err != nil {
 		return err
 	}
-	payload := map[string]any{"type": "A", "name": strings.ToLower(strings.TrimSuffix(name, ".")), "content": address, "ttl": 1, "proxied": proxied, "comment": "Managed by ECS 控制台"}
+	payload := map[string]any{
+		"type":    "A",
+		"name":    strings.ToLower(strings.TrimSuffix(name, ".")),
+		"content": address,
+		"ttl":     1,
+		"proxied": proxied,
+		"comment": "Managed by ECS 控制台",
+	}
 	method, endpoint := http.MethodPost, c.endpoint(zoneID, "/dns_records")
 	if len(records) > 0 {
 		method = http.MethodPut
@@ -59,6 +87,96 @@ func (c *CloudflareClient) Update(ctx context.Context, name, address string, pro
 	}
 	if !response.Success {
 		return fmt.Errorf("Cloudflare 更新记录失败: %s", response.errorText())
+	}
+	return nil
+}
+
+func (c *CloudflareClient) SyncMultiA(ctx context.Context, name string, addresses []string, proxied bool) error {
+	if c.Token == "" {
+		return fmt.Errorf("Cloudflare token 不能为空")
+	}
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("Cloudflare 记录名不能为空")
+	}
+	desired := make(map[string]bool)
+	ordered := make([]string, 0, len(addresses))
+	for _, raw := range addresses {
+		addr := strings.TrimSpace(raw)
+		if addr == "" || desired[addr] {
+			continue
+		}
+		if err := c.validate(name, addr); err != nil {
+			return err
+		}
+		desired[addr] = true
+		ordered = append(ordered, addr)
+	}
+	zoneID, err := c.resolveZone(ctx)
+	if err != nil {
+		return err
+	}
+	existing, err := c.records(ctx, zoneID, name)
+	if err != nil {
+		return err
+	}
+	var stale []string
+	present := make(map[string]cloudflareRecord, len(existing))
+	for _, rec := range existing {
+		if desired[rec.Content] {
+			if _, dup := present[rec.Content]; dup {
+				stale = append(stale, rec.ID)
+			} else {
+				present[rec.Content] = rec
+				if rec.Proxied != proxied {
+					payload := map[string]any{
+						"type":    "A",
+						"name":    strings.ToLower(strings.TrimSuffix(name, ".")),
+						"content": rec.Content,
+						"ttl":     1,
+						"proxied": proxied,
+						"comment": "Managed by ECS 控制台",
+					}
+					var putResp apiResponse
+					if err := c.requestJSON(ctx, http.MethodPut, c.endpoint(zoneID, "/dns_records/"+url.PathEscape(rec.ID)), payload, &putResp); err != nil {
+						return err
+					}
+					if !putResp.Success {
+						return fmt.Errorf("更新解析失败: %s", putResp.errorText())
+					}
+				}
+			}
+			continue
+		}
+		stale = append(stale, rec.ID)
+	}
+	for _, addr := range ordered {
+		if _, ok := present[addr]; ok {
+			continue
+		}
+		payload := map[string]any{
+			"type":    "A",
+			"name":    strings.ToLower(strings.TrimSuffix(name, ".")),
+			"content": addr,
+			"ttl":     1,
+			"proxied": proxied,
+			"comment": "Managed by ECS 控制台",
+		}
+		var createResp apiResponse
+		if err := c.requestJSON(ctx, http.MethodPost, c.endpoint(zoneID, "/dns_records"), payload, &createResp); err != nil {
+			return err
+		}
+		if !createResp.Success {
+			return fmt.Errorf("Cloudflare 创建记录失败: %s", createResp.errorText())
+		}
+	}
+	for _, id := range stale {
+		var resp apiResponse
+		if err := c.requestJSON(ctx, http.MethodDelete, c.endpoint(zoneID, "/dns_records/"+url.PathEscape(id)), nil, &resp); err != nil {
+			return err
+		}
+		if !resp.Success {
+			return fmt.Errorf("清理旧解析失败: %s", resp.errorText())
+		}
 	}
 	return nil
 }
@@ -88,7 +206,9 @@ func (c *CloudflareClient) Delete(ctx context.Context, name string) error {
 }
 
 type cloudflareRecord struct {
-	ID string `json:"id"`
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	Proxied bool   `json:"proxied"`
 }
 
 type apiResponse struct {

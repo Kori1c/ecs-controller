@@ -1,7 +1,9 @@
 config.json
 *.log
 .env
+.env.*
 .DS_Store
+._*
 Thumbs.db
 /.idea
 /.vscode
@@ -15,13 +17,14 @@ package.json
 package-lock.json
 static/tailwindcss-browser.js
 
-# Local runtime data
+# Local runtime data & backups
 /data/
 data.reset-backup*/
 test_deploy/
 *.sqlite*
 monitor.db
 *.db
+*.ecsbkp
 *.bak
 *.bak.*
 .secret*

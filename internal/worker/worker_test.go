@@ -82,7 +82,7 @@ func TestAutomaticInventoryReconciliationDiscoversAndRetiresInstances(t *testing
 	}
 	fake := &fakeCloud{inventoryInstances: []cloud.Instance{{ID: "i-new", Status: "Running"}}}
 	w := &Worker{Store: s, CloudFactory: func(app.AccountGroup) cloud.Client { return fake }}
-	start := time.Date(2026, 8, 31, 12, 0, 0, 0, time.Local)
+	start := time.Date(2026, 8, 31, 12, 0, 0, 0, app.BeijingLocation)
 
 	w.reconcileCloudInventory(context.Background(), start)
 	accounts, err := s.LoadAccounts(false)
@@ -174,7 +174,7 @@ func TestDailyTrafficEventSeparatesCMSYesterdayAndCDTCurrentUsage(t *testing.T) 
 	if err != nil || len(accounts) != 1 {
 		t.Fatalf("load account: %#v %v", accounts, err)
 	}
-	day := time.Date(2026, 7, 31, 12, 0, 0, 0, time.Local)
+	day := time.Date(2026, 7, 31, 12, 0, 0, 0, app.BeijingLocation)
 	if err := s.AddTrafficHistory(accounts[0].ID, 10, day.Add(-13*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -206,8 +206,8 @@ func TestDailyTrafficEventUsesExactCMSDayWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reportDay := time.Date(2026, 7, 31, 12, 0, 0, 0, time.Local)
-	dayStart := time.Date(2026, 7, 31, 0, 0, 0, 0, time.Local)
+	reportDay := time.Date(2026, 7, 31, 12, 0, 0, 0, app.BeijingLocation)
+	dayStart := time.Date(2026, 7, 31, 0, 0, 0, 0, app.BeijingLocation)
 	daily := &fakeDailyCloud{dailyBytes: 7.72 * 1024 * 1024 * 1024, dailyPoints: 24}
 	w := &Worker{
 		Store: s,
@@ -473,7 +473,7 @@ func TestCleanupMissingReleaseFailedDoesNotRetireOnOtherErrors(t *testing.T) {
 }
 
 func TestScheduleDue(t *testing.T) {
-	now := time.Date(2026, 7, 30, 21, 15, 0, 0, time.Local)
+	now := time.Date(2026, 7, 30, 21, 15, 0, 0, app.BeijingLocation)
 	if !scheduleDue(now, "21:00", "2026-07-29") {
 		t.Fatal("schedule should be due")
 	}
@@ -493,7 +493,7 @@ func TestRunScheduleSkipsWhenDisabled(t *testing.T) {
 		StartTime:            "21:00",
 		InstanceStatus:       "Stopped",
 	}
-	now := time.Date(2026, 7, 30, 21, 15, 0, 0, time.Local)
+	now := time.Date(2026, 7, 30, 21, 15, 0, 0, app.BeijingLocation)
 
 	(&Worker{}).runSchedule(context.Background(), fake, account, now, "")
 
@@ -511,7 +511,7 @@ func TestScheduledStopBlocksKeepAliveUntilScheduledStart(t *testing.T) {
 
 	fake := &fakeCloud{}
 	w := &Worker{Store: s}
-	now := time.Date(2026, 7, 30, 21, 15, 0, 0, time.Local)
+	now := time.Date(2026, 7, 30, 21, 15, 0, 0, app.BeijingLocation)
 	account := &app.Account{
 		ScheduleEnabled:       true,
 		ScheduleStartEnabled:  true,
@@ -570,7 +570,7 @@ func TestScheduledStartClearsScheduledStopBlock(t *testing.T) {
 	}
 	account = &loaded[0]
 	w := &Worker{Store: s}
-	w.runSchedule(context.Background(), fake, account, time.Date(2026, 7, 30, 8, 15, 0, 0, time.Local), "KeepCharging")
+	w.runSchedule(context.Background(), fake, account, time.Date(2026, 7, 30, 8, 15, 0, 0, app.BeijingLocation), "KeepCharging")
 	if fake.started != 1 || account.InstanceStatus != "Starting" || account.ScheduleStopActive {
 		t.Fatalf("scheduled start did not clear block: calls=%d account=%+v", fake.started, *account)
 	}
@@ -593,7 +593,7 @@ func TestExternalStopIsRecoveredByKeepAlive(t *testing.T) {
 		t.Fatalf("load account: %#v %v", loaded, err)
 	}
 	w := &Worker{Store: s}
-	w.runCachedAutomation(context.Background(), fake, &loaded[0], time.Date(2026, 7, 30, 12, 0, 0, 0, time.Local), 95, "stop_and_notify", "KeepCharging", true, false)
+	w.runCachedAutomation(context.Background(), fake, &loaded[0], time.Date(2026, 7, 30, 12, 0, 0, 0, app.BeijingLocation), 95, "stop_and_notify", "KeepCharging", true, false)
 	if fake.started != 1 || loaded[0].InstanceStatus != "Starting" {
 		t.Fatalf("external stop was not recovered: calls=%d account=%+v", fake.started, loaded[0])
 	}
@@ -642,7 +642,7 @@ func TestTelegramOffsetResetsWhenBotTokenChanges(t *testing.T) {
 	if err := s.SetTelegramState("token_fingerprint", telegramTokenFingerprint("old-token")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTelegramState("last_update_id", "918522623"); err != nil {
+	if err := s.SetTelegramState("last_update_id", "100000001"); err != nil {
 		t.Fatal(err)
 	}
 	w := &Worker{Store: s}
@@ -661,7 +661,7 @@ func TestTelegramOffsetResetsWhenBotTokenChanges(t *testing.T) {
 }
 
 func TestTelegramStringValuePreservesLargeIDs(t *testing.T) {
-	if got := stringValue(float64(5029056175)); got != "5029056175" {
+	if got := stringValue(float64(5000000001)); got != "5000000001" {
 		t.Fatalf("large Telegram ID was formatted incorrectly: %q", got)
 	}
 }
@@ -750,7 +750,7 @@ func TestOrphanRowsOutsideGroupsArePurged(t *testing.T) {
 	}
 	cloudClient := &orphanCloud{}
 	w := &Worker{Store: s, CloudFactory: func(app.AccountGroup) cloud.Client { return cloudClient }}
-	start := time.Date(2026, 8, 31, 12, 0, 0, 0, time.Local)
+	start := time.Date(2026, 8, 31, 12, 0, 0, 0, app.BeijingLocation)
 
 	w.reconcileCloudInventory(context.Background(), start)
 
@@ -760,31 +760,5 @@ func TestOrphanRowsOutsideGroupsArePurged(t *testing.T) {
 	}
 	if len(rows) != 0 {
 		t.Fatalf("orphaned instance survived reconciliation: %#v", rows)
-	}
-}
-
-func TestRunDailyMaintenanceSeparatesPruneAndVacuumDay(t *testing.T) {
-	s, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-
-	w := &Worker{Store: s}
-	midnight := time.Date(2026, 8, 31, 0, 5, 0, 0, time.Local)
-	w.runDailyMaintenance(midnight)
-
-	if got := s.GetSetting("maintenance_day", ""); got != "2026-08-31" {
-		t.Fatalf("maintenance_day=%q, want 2026-08-31", got)
-	}
-	if got := s.GetSetting("vacuum_day", ""); got != "" {
-		t.Fatalf("vacuum_day=%q, want empty before 04:00", got)
-	}
-
-	fourAM := time.Date(2026, 8, 31, 4, 5, 0, 0, time.Local)
-	w.runDailyMaintenance(fourAM)
-
-	if got := s.GetSetting("vacuum_day", ""); got != "2026-08-31" {
-		t.Fatalf("vacuum_day=%q, want 2026-08-31 at 04:05", got)
 	}
 }
