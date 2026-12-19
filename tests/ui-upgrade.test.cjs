@@ -55,4 +55,10 @@ test('template includes theme switcher, privacy toggle, Top-Nav, Hero Bento, uni
     assert.ok(template.includes('openWindowModal') && template.includes('save_instance_window'), 'instances should expose per-instance run window modal');
     assert.ok(template.includes('createNewApiKey') && template.includes('/api/v1/widget/summary'), 'security settings should expose read-only API keys');
     assert.ok(template.includes('runRemoteBackupNow') && template.includes('RemoteBackup'), 'backup settings should expose scheduled remote backup');
+    assert.ok(template.includes('hero-forecast-banner'), 'dashboard should include standalone overrun forecast banner');
+    assert.ok(template.includes("heroHistoryRange = '7d'"), 'dashboard trend should support 7d range');
+    assert.ok(template.includes('openInstanceDetail') && template.includes('showInstanceDetailModal'), 'dashboard should include instance detail modal');
+    assert.ok(template.includes('oldestSampleText'), 'instance list should show oldest sample freshness time');
+    assert.ok(template.includes('今日出站') && template.includes('昨日出站') && template.includes('最少保护余量') && template.includes('日均可用合计'), 'hero metrics should show traffic decision KPIs');
+    assert.ok(template.includes('inst-progress-threshold'), 'instance traffic bars should show protection threshold marker');
 });

@@ -424,11 +424,26 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.clearLogs(w, data)
 	case "get_history":
 		id := int64(number(r.URL.Query().Get("id"), 0))
-		if _, err := s.Store.Account(id, false); err != nil {
-			s.error(w, 404, "账号不存在")
+		if id > 0 {
+			if _, err := s.Store.Account(id, false); err != nil {
+				s.error(w, 404, "账号不存在")
+				return
+			}
+			history, err := s.Store.AccountHistory(id)
+			if err != nil {
+				s.error(w, 500, "历史流量读取失败")
+				return
+			}
+			s.json(w, 200, map[string]any{"data": history})
 			return
 		}
-		history, err := s.Store.AccountHistory(id)
+		groupKey := strings.TrimSpace(r.URL.Query().Get("groupKey"))
+		accounts, err := s.Store.LoadAccounts(false)
+		if err != nil {
+			s.error(w, 500, "历史流量读取失败")
+			return
+		}
+		history, err := s.Store.PoolHistory(accounts, groupKey)
 		if err != nil {
 			s.error(w, 500, "历史流量读取失败")
 			return
@@ -873,9 +888,13 @@ func (s *Server) status(w http.ResponseWriter) {
 	accounts, _ := s.Store.LoadAccounts(false)
 	pendingSwaps, _ := s.Store.ListPendingEIPSwaps()
 	data := make([]map[string]any, 0)
+	var oldestSampleAt int64
 	for _, a := range accounts {
 		if a.InstanceID == "" {
 			continue
+		}
+		if a.UpdatedAt > 0 && (oldestSampleAt == 0 || a.UpdatedAt < oldestSampleAt) {
+			oldestSampleAt = a.UpdatedAt
 		}
 		percent := 0.0
 		if a.MaxTraffic > 0 {
@@ -885,13 +904,13 @@ func (s *Server) status(w http.ResponseWriter) {
 		if label == "" {
 			label = a.AccessKeyID
 		}
-		item := map[string]any{"id": a.ID, "accountId": a.ID, "instanceId": a.InstanceID, "instanceName": a.InstanceName, "instanceType": a.InstanceType, "cpu": a.CPU, "memory": a.Memory, "osName": a.OSName, "region": a.RegionID, "regionId": a.RegionID, "regionName": a.RegionID, "status": a.InstanceStatus, "instanceStatus": a.InstanceStatus, "publicIp": a.PublicIP, "privateIp": a.PrivateIP, "trafficUsed": a.TrafficUsed, "flow_used": a.TrafficUsed, "flow_total": a.MaxTraffic, "percentageOfUse": percent, "rate95": percent >= float64(numberString(s.Store.GetSetting("traffic_threshold", ""), 95)), "maxTraffic": a.MaxTraffic, "remark": a.Remark, "accountLabel": label + " / " + a.RegionID, "groupKey": a.GroupKey, "healthStatus": a.HealthStatus, "trafficStatus": a.TrafficAPIStatus, "trafficMessage": a.TrafficAPIMessage, "trafficScope": trafficScope(a.TrafficAPIStatus), "internetMaxBandwidthOut": a.InternetBandwidth, "publicIpMode": a.PublicIPMode, "eipAllocationId": a.EIPAllocationID, "eipAddress": a.EIPAddress, "eipManaged": a.EIPManaged, "cloudPresence": a.CloudPresence, "missingSince": a.MissingSince, "operationLocked": a.IsDeleted == 1 || a.CloudPresence == "missing", "softFuseState": a.SoftFuseState, "runWindow": map[string]any{"enabled": a.WindowEnabled, "dailyStart": a.WindowDailyStart, "dailyEnd": a.WindowDailyEnd, "monthDays": a.WindowMonthDays}}
+		item := map[string]any{"id": a.ID, "accountId": a.ID, "instanceId": a.InstanceID, "instanceName": a.InstanceName, "instanceType": a.InstanceType, "cpu": a.CPU, "memory": a.Memory, "osName": a.OSName, "region": a.RegionID, "regionId": a.RegionID, "regionName": a.RegionID, "status": a.InstanceStatus, "instanceStatus": a.InstanceStatus, "stoppedMode": a.StoppedMode, "updatedAt": a.UpdatedAt, "publicIp": a.PublicIP, "privateIp": a.PrivateIP, "trafficUsed": a.TrafficUsed, "flow_used": a.TrafficUsed, "flow_total": a.MaxTraffic, "percentageOfUse": percent, "rate95": percent >= float64(numberString(s.Store.GetSetting("traffic_threshold", ""), 95)), "maxTraffic": a.MaxTraffic, "remark": a.Remark, "accountLabel": label + " / " + a.RegionID, "groupKey": a.GroupKey, "healthStatus": a.HealthStatus, "trafficStatus": a.TrafficAPIStatus, "trafficMessage": a.TrafficAPIMessage, "trafficScope": trafficScope(a.TrafficAPIStatus), "internetMaxBandwidthOut": a.InternetBandwidth, "publicIpMode": a.PublicIPMode, "eipAllocationId": a.EIPAllocationID, "eipAddress": a.EIPAddress, "eipManaged": a.EIPManaged, "cloudPresence": a.CloudPresence, "missingSince": a.MissingSince, "operationLocked": a.IsDeleted == 1 || a.CloudPresence == "missing", "softFuseState": a.SoftFuseState, "runWindow": map[string]any{"enabled": a.WindowEnabled, "dailyStart": a.WindowDailyStart, "dailyEnd": a.WindowDailyEnd, "monthDays": a.WindowMonthDays}}
 		if sw, ok := pendingSwaps[a.ID]; ok {
 			item["pendingEipSwap"] = sw
 		}
 		data = append(data, item)
 	}
-	s.json(w, 200, map[string]any{"data": data, "system_last_run": s.Store.LastRun(), "sync_interval": numberString(s.Store.GetSetting("api_interval", ""), 600), "sensitive_visible": true})
+	s.json(w, 200, map[string]any{"data": data, "system_last_run": s.Store.LastRun(), "oldest_sample_at": oldestSampleAt, "sync_interval": numberString(s.Store.GetSetting("api_interval", ""), 600), "sensitive_visible": true})
 }
 
 func trafficScope(status string) string {

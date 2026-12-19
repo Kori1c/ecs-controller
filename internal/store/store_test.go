@@ -526,6 +526,99 @@ func TestLegacyAdminPasswordFormatsUpgradeOnLogin(t *testing.T) {
 	}
 }
 
+func TestPoolHistoryAggregationAndAccountHistory7d(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Pool "g-shared" uses fallback_cdt -> members deduplicated via max().
+	// Pool "g-cms" uses normal CMS metrics -> members summed.
+	for _, acc := range []app.Account{
+		{AccessKeyID: "ak1", RegionID: "cn-hongkong", GroupKey: "g-shared", InstanceID: "i-s1", TrafficAPIStatus: "fallback_cdt"},
+		{AccessKeyID: "ak1", RegionID: "cn-hongkong", GroupKey: "g-shared", InstanceID: "i-s2", TrafficAPIStatus: "fallback_cdt"},
+		{AccessKeyID: "ak2", RegionID: "ap-southeast-1", GroupKey: "g-cms", InstanceID: "i-c1", TrafficAPIStatus: "ok"},
+		{AccessKeyID: "ak2", RegionID: "ap-southeast-1", GroupKey: "g-cms", InstanceID: "i-c2", TrafficAPIStatus: "ok"},
+	} {
+		if err := s.UpsertAccount(acc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accounts, err := s.LoadAccounts(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 10, 0, 0, 0, now.Location())
+	yesterday := today.AddDate(0, 0, -1)
+	twoDaysAgo := today.AddDate(0, 0, -2)
+
+	// Shared pool: i-s1 and i-s2 report the same account-level cumulative traffic.
+	_ = s.AddTrafficHistory(1, 100, twoDaysAgo)
+	_ = s.AddTrafficHistory(2, 100, twoDaysAgo)
+	_ = s.AddTrafficHistory(1, 110, yesterday)
+	_ = s.AddTrafficHistory(2, 112, yesterday)
+	_ = s.AddTrafficHistory(1, 120, today)
+	_ = s.AddTrafficHistory(2, 120, today)
+
+	// CMS pool: i-c1 and i-c2 report independent per-instance traffic.
+	_ = s.AddTrafficHistory(3, 10, twoDaysAgo)
+	_ = s.AddTrafficHistory(4, 20, twoDaysAgo)
+	_ = s.AddTrafficHistory(3, 14, yesterday)
+	_ = s.AddTrafficHistory(4, 25, yesterday)
+	_ = s.AddTrafficHistory(3, 19, today)
+	_ = s.AddTrafficHistory(4, 30, today)
+
+	// AccountHistory includes history_7d.
+	accHist, err := s.AccountHistory(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h7, ok := accHist["history_7d"].([]map[string]any)
+	if !ok || len(h7) != 3 {
+		t.Fatalf("expected 3 entries in AccountHistory history_7d, got %#v", accHist["history_7d"])
+	}
+
+	// All pools aggregated: latest daily = max(120,120) + (19+30) = 169.
+	allHist, err := s.PoolHistory(accounts, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allDaily := allHist["history_7d"].([]map[string]any)
+	if len(allDaily) != 3 {
+		t.Fatalf("expected 3 daily points in PoolHistory, got %d", len(allDaily))
+	}
+	if got := allDaily[len(allDaily)-1]["value"].(float64); got != 169 {
+		t.Fatalf("expected latest aggregated daily value 169, got %v", got)
+	}
+	if allHist["today_has_data"] != true || allHist["yesterday_has_data"] != true {
+		t.Fatalf("expected today/yesterday data flags true, got %#v", allHist)
+	}
+	// Shared pool today delta = max(120-110, 120-112) = 10; CMS pool = (19-14)+(30-25) = 10 -> total 20.
+	if got := allHist["today_outbound"].(float64); got != 20 {
+		t.Fatalf("expected today_outbound=20, got %v", got)
+	}
+	// Shared pool yesterday delta = max(110-100, 112-100) = 12; CMS pool = (14-10)+(25-20) = 9 -> total 21.
+	if got := allHist["yesterday_outbound"].(float64); got != 21 {
+		t.Fatalf("expected yesterday_outbound=21, got %v", got)
+	}
+
+	// Filtered pool "g-shared" only: latest daily = 120, today_outbound = 10.
+	sharedHist, err := s.PoolHistory(accounts, "g-shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedDaily := sharedHist["history_7d"].([]map[string]any)
+	if got := sharedDaily[len(sharedDaily)-1]["value"].(float64); got != 120 {
+		t.Fatalf("expected g-shared latest value 120, got %v", got)
+	}
+	if got := sharedHist["today_outbound"].(float64); got != 10 {
+		t.Fatalf("expected g-shared today_outbound=10, got %v", got)
+	}
+}
+
 func stringIndex(value, needle string) int {
 	for i := 0; i+len(needle) <= len(value); i++ {
 		if value[i:i+len(needle)] == needle {

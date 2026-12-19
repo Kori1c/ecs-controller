@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1514,8 +1515,13 @@ func (s *Store) DailyTrafficDelta(accountID int64, day time.Time) (float64, bool
 }
 
 func (s *Store) AccountHistory(accountID int64) (map[string]any, error) {
-	result := map[string]any{"history_24h": []map[string]any{}, "history_30d": []map[string]any{}}
-	rows, err := s.DB.Query(`SELECT traffic,recorded_at FROM traffic_hourly WHERE account_id=? AND recorded_at>=? ORDER BY recorded_at`, accountID, time.Now().Add(-24*time.Hour).Unix())
+	now := time.Now()
+	result := map[string]any{
+		"history_24h": []map[string]any{},
+		"history_7d":  []map[string]any{},
+		"history_30d": []map[string]any{},
+	}
+	rows, err := s.DB.Query(`SELECT traffic,recorded_at FROM traffic_hourly WHERE account_id=? AND recorded_at>=? ORDER BY recorded_at`, accountID, now.Add(-24*time.Hour).Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -1530,23 +1536,282 @@ func (s *Store) AccountHistory(accountID int64) (map[string]any, error) {
 		t := time.Unix(recorded, 0)
 		hourly = append(hourly, map[string]any{"time": t.Format("15:04"), "full_time": t.Format("2006-01-02 15:04"), "value": traffic})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	result["history_24h"] = hourly
-	rows, err = s.DB.Query(`SELECT traffic,recorded_at FROM traffic_daily WHERE account_id=? AND recorded_at>=? ORDER BY recorded_at`, accountID, time.Now().Add(-30*24*time.Hour).Unix())
+
+	start30 := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -29)
+	start7 := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -6)
+	rows, err = s.DB.Query(`SELECT traffic,recorded_at FROM traffic_daily WHERE account_id=? AND recorded_at>=? ORDER BY recorded_at`, accountID, start30.Unix())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	daily := []map[string]any{}
+	daily30 := []map[string]any{}
+	daily7 := []map[string]any{}
 	for rows.Next() {
 		var traffic float64
 		var recorded int64
 		if err := rows.Scan(&traffic, &recorded); err != nil {
 			return nil, err
 		}
-		daily = append(daily, map[string]any{"date": time.Unix(recorded, 0).Format("2006-01-02"), "value": traffic})
+		item := map[string]any{"date": time.Unix(recorded, 0).Format("2006-01-02"), "value": traffic}
+		daily30 = append(daily30, item)
+		if recorded >= start7.Unix() {
+			daily7 = append(daily7, item)
+		}
 	}
-	result["history_30d"] = daily
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	result["history_7d"] = daily7
+	result["history_30d"] = daily30
+	return result, nil
+}
+
+func (s *Store) intradayHourlyDelta(accountID int64, day time.Time) (float64, bool, error) {
+	start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location())
+	end := start.AddDate(0, 0, 1)
+	var count int
+	var minTraffic, maxTraffic float64
+	err := s.DB.QueryRow(`SELECT COUNT(*), COALESCE(MIN(traffic),0), COALESCE(MAX(traffic),0) FROM traffic_hourly WHERE account_id=? AND recorded_at>=? AND recorded_at<?`, accountID, start.Unix(), end.Unix()).Scan(&count, &minTraffic, &maxTraffic)
+	if err != nil {
+		return 0, false, err
+	}
+	if count < 2 {
+		return 0, false, nil
+	}
+	delta := maxTraffic - minTraffic
+	if delta < 0 {
+		return 0, false, nil
+	}
+	return delta, true, nil
+}
+
+// PoolHistory aggregates traffic_hourly / traffic_daily series across all
+// instances matching groupKey (or all instances when groupKey is empty).
+// Pools with any fallback_cdt member use max() instead of sum() so shared
+// account traffic is never double-counted.
+func (s *Store) PoolHistory(accounts []app.Account, groupKey string) (map[string]any, error) {
+	now := time.Now()
+	result := map[string]any{
+		"history_24h":        []map[string]any{},
+		"history_7d":         []map[string]any{},
+		"history_30d":        []map[string]any{},
+		"today_outbound":     0.0,
+		"today_has_data":     false,
+		"yesterday_outbound": 0.0,
+		"yesterday_has_data": false,
+	}
+
+	type poolInfo struct {
+		accountScoped bool
+		memberIDs     []int64
+	}
+	pools := map[string]*poolInfo{}
+	accountToPool := map[int64]string{}
+	ids := make([]int64, 0)
+	for _, a := range accounts {
+		if a.InstanceID == "" {
+			continue
+		}
+		if groupKey != "" && a.GroupKey != groupKey {
+			continue
+		}
+		poolKey := a.GroupKey
+		if poolKey == "" {
+			poolKey = fmt.Sprintf("id:%d", a.ID)
+		}
+		p, ok := pools[poolKey]
+		if !ok {
+			p = &poolInfo{}
+			pools[poolKey] = p
+		}
+		if a.TrafficAPIStatus == "fallback_cdt" {
+			p.accountScoped = true
+		}
+		p.memberIDs = append(p.memberIDs, a.ID)
+		accountToPool[a.ID] = poolKey
+		ids = append(ids, a.ID)
+	}
+	if len(ids) == 0 {
+		return result, nil
+	}
+
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(ids)), ",")
+	idArgs := make([]any, len(ids))
+	for i, id := range ids {
+		idArgs[i] = id
+	}
+
+	aggregateSeries := func(table string, since int64, seedBefore bool, format func(ts int64, val float64) map[string]any) ([]map[string]any, error) {
+		type sample struct {
+			accountID int64
+			traffic   float64
+			at        int64
+		}
+		byTS := map[int64][]sample{}
+		tsSet := map[int64]struct{}{}
+		args := append(append([]any{}, idArgs...), since)
+		rows, err := s.DB.Query(`SELECT account_id,traffic,recorded_at FROM `+table+` WHERE account_id IN (`+placeholders+`) AND recorded_at>=? ORDER BY recorded_at,account_id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sm sample
+			if err := rows.Scan(&sm.accountID, &sm.traffic, &sm.at); err != nil {
+				return nil, err
+			}
+			byTS[sm.at] = append(byTS[sm.at], sm)
+			tsSet[sm.at] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+
+		if len(tsSet) == 0 {
+			return []map[string]any{}, nil
+		}
+
+		latest := map[int64]float64{}
+		latestMonth := map[int64]string{}
+		if seedBefore {
+			seedSince := since - 24*3600
+			for _, id := range ids {
+				var tr float64
+				var at int64
+				err := s.DB.QueryRow(`SELECT traffic,recorded_at FROM `+table+` WHERE account_id=? AND recorded_at<? AND recorded_at>=? ORDER BY recorded_at DESC LIMIT 1`, id, since, seedSince).Scan(&tr, &at)
+				if err == nil {
+					latest[id] = tr
+					latestMonth[id] = time.Unix(at, 0).Format("2006-01")
+				}
+			}
+		}
+
+		timestamps := make([]int64, 0, len(tsSet))
+		for ts := range tsSet {
+			timestamps = append(timestamps, ts)
+		}
+		sort.Slice(timestamps, func(i, j int) bool { return timestamps[i] < timestamps[j] })
+
+		out := make([]map[string]any, 0, len(timestamps))
+		for _, ts := range timestamps {
+			curMonth := time.Unix(ts, 0).Format("2006-01")
+			// Drop carried-forward values when stepping into a new billing month.
+			for id, m := range latestMonth {
+				if m != curMonth {
+					delete(latest, id)
+					delete(latestMonth, id)
+				}
+			}
+			for _, sm := range byTS[ts] {
+				latest[sm.accountID] = sm.traffic
+				latestMonth[sm.accountID] = curMonth
+			}
+			total := 0.0
+			for _, p := range pools {
+				poolVal := 0.0
+				for _, id := range p.memberIDs {
+					val, ok := latest[id]
+					if !ok {
+						continue
+					}
+					if p.accountScoped {
+						if val > poolVal {
+							poolVal = val
+						}
+					} else {
+						poolVal += val
+					}
+				}
+				total += poolVal
+			}
+			out = append(out, format(ts, total))
+		}
+		return out, nil
+	}
+
+	start24 := now.Add(-24 * time.Hour).Unix()
+	hourly, err := aggregateSeries("traffic_hourly", start24, true, func(ts int64, val float64) map[string]any {
+		t := time.Unix(ts, 0)
+		return map[string]any{"time": t.Format("15:04"), "full_time": t.Format("2006-01-02 15:04"), "value": val}
+	})
+	if err != nil {
+		return nil, err
+	}
+	result["history_24h"] = hourly
+
+	start30 := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -29)
+	start7 := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -6)
+	daily30, err := aggregateSeries("traffic_daily", start30.Unix(), false, func(ts int64, val float64) map[string]any {
+		return map[string]any{"date": time.Unix(ts, 0).Format("2006-01-02"), "value": val}
+	})
+	if err != nil {
+		return nil, err
+	}
+	result["history_30d"] = daily30
+
+	daily7 := []map[string]any{}
+	cutoff7Str := start7.Format("2006-01-02")
+	for _, item := range daily30 {
+		if d, _ := item["date"].(string); d >= cutoff7Str {
+			daily7 = append(daily7, item)
+		}
+	}
+	result["history_7d"] = daily7
+
+	aggregateDayDelta := func(day time.Time, allowHourlyFallback bool) (float64, bool, error) {
+		poolSum := 0.0
+		anyOK := false
+		for _, p := range pools {
+			poolVal := 0.0
+			poolOK := false
+			for _, id := range p.memberIDs {
+				delta, ok, err := s.DailyTrafficDelta(id, day)
+				if err != nil {
+					return 0, false, err
+				}
+				if !ok && allowHourlyFallback {
+					delta, ok, err = s.intradayHourlyDelta(id, day)
+					if err != nil {
+						return 0, false, err
+					}
+				}
+				if !ok {
+					continue
+				}
+				poolOK = true
+				if p.accountScoped {
+					if delta > poolVal {
+						poolVal = delta
+					}
+				} else {
+					poolVal += delta
+				}
+			}
+			if poolOK {
+				anyOK = true
+				poolSum += poolVal
+			}
+		}
+		return poolSum, anyOK, nil
+	}
+
+	todayVal, todayOK, err := aggregateDayDelta(now, true)
+	if err != nil {
+		return nil, err
+	}
+	yesterdayVal, yesterdayOK, err := aggregateDayDelta(now.AddDate(0, 0, -1), false)
+	if err != nil {
+		return nil, err
+	}
+	result["today_outbound"] = todayVal
+	result["today_has_data"] = todayOK
+	result["yesterday_outbound"] = yesterdayVal
+	result["yesterday_has_data"] = yesterdayOK
+	return result, nil
 }
 
 func (s *Store) GetBillingCache(accountID int64, cacheType, cycle string, maxAge time.Duration) (map[string]any, bool) {

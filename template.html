@@ -139,8 +139,8 @@
                                 <div class="hero-traffic">
                                     <div class="hero-traffic__head">
                                         <span class="hero-traffic__label">本月流量合计</span>
-                                        <select v-model="heroPoolFilter" class="compact-select" aria-label="筛选流量账号组">
-                                            <option value="">全部账号组</option>
+                                        <select v-model="heroPoolFilter" class="compact-select" aria-label="筛选流量池">
+                                            <option value="">全部流量池</option>
                                             <option v-for="opt in accountOptions" :key="'hero-pool-' + opt.value" :value="opt.value">{{ opt.label }}</option>
                                         </select>
                                     </div>
@@ -153,11 +153,11 @@
                                             <div class="hero-progress-fill" :class="{ warning: heroSummary.percent >= heroSummary.threshold }" :style="{ width: Math.min(heroSummary.percent, 100) + '%' }"></div>
                                             <span class="hero-progress-threshold" :style="{ left: Math.min(heroSummary.threshold, 100) + '%' }" :title="`保护阈值 ${heroSummary.threshold}%`"></span>
                                         </div>
-                                        <span class="hero-traffic__percent" :class="{ warning: heroSummary.percent >= heroSummary.threshold }">{{ formatPercent(heroSummary.percent) }}%</span>
+                                        <span class="hero-traffic__percent" :class="{ warning: heroSummary.percent >= heroSummary.threshold }">{{ heroSummary.percent.toFixed(1) }}%</span>
                                     </div>
                                     <div class="hero-traffic__foot">
                                         <span>总剩余 {{ formatTrafficValue(heroSummary.remaining) }}</span>
-                                        <span class="hero-traffic__badge">{{ heroSummary.threshold }}% 阈值保护</span>
+                                        <span class="hero-traffic__badge">{{ heroSummary.policySummary }}</span>
                                     </div>
                                 </div>
 
@@ -165,15 +165,11 @@
                                     <div class="hero-trend__head">
                                         <div class="hero-trend__title-group">
                                             <span class="hero-trend__title">出站趋势</span>
-                                            <select v-if="statusInstances.length > 1" v-model.number="heroHistoryAccountId" class="compact-select" aria-label="选择趋势实例">
-                                                <option v-for="inst in statusInstances" :key="'hero-hist-' + inst.id" :value="inst.id">
-                                                    {{ inst.remark || inst.instanceName || inst.instanceId }}
-                                                </option>
-                                            </select>
                                         </div>
                                         <div class="hero-trend__controls">
                                             <div class="view-switch" role="group" aria-label="趋势时间范围">
                                                 <button type="button" @click="heroHistoryRange = '24h'; heroHistoryHoverIndex = -1" class="view-switch__btn" :class="{ active: heroHistoryRange === '24h' }">24 小时</button>
+                                                <button type="button" @click="heroHistoryRange = '7d'; heroHistoryHoverIndex = -1" class="view-switch__btn" :class="{ active: heroHistoryRange === '7d' }">7 天</button>
                                                 <button type="button" @click="heroHistoryRange = '30d'; heroHistoryHoverIndex = -1" class="view-switch__btn" :class="{ active: heroHistoryRange === '30d' }">30 天</button>
                                             </div>
                                         </div>
@@ -192,11 +188,11 @@
                                                 </span>
                                                 <span>最新 <strong>{{ formatTrafficValue(heroHistoryChart.latestValue) }}</strong></span>
                                             </div>
-                                            <svg viewBox="0 0 560 148" class="history-svg" role="img" aria-label="出站流量趋势图">
+                                            <svg viewBox="0 0 560 148" class="history-svg" role="img" aria-label="出站流量趋势图" @mouseleave="heroHistoryHoverIndex = -1">
                                                 <defs>
                                                     <linearGradient id="ecsHeroAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                                                        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.26" />
-                                                        <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.02" />
+                                                        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.24" />
+                                                        <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01" />
                                                     </linearGradient>
                                                 </defs>
                                                 <g v-for="(tick, idx) in heroHistoryChart.yTicks" :key="'htick-' + idx">
@@ -204,10 +200,13 @@
                                                     <text :x="heroHistoryChart.padLeft - 6" :y="tick.y + 3.5" text-anchor="end" class="history-axis-label">{{ tick.label }}</text>
                                                 </g>
                                                 <path v-if="heroHistoryChart.areaPath" :d="heroHistoryChart.areaPath" fill="url(#ecsHeroAreaGrad)" />
-                                                <polyline v-if="heroHistoryChart.polyline" :points="heroHistoryChart.polyline" class="history-line" />
+                                                <path v-if="heroHistoryChart.linePath" :d="heroHistoryChart.linePath" class="history-line" />
+                                                <line v-if="heroHistoryChart.activePoint" :x1="heroHistoryChart.activePoint.x" :x2="heroHistoryChart.activePoint.x" :y1="14" :y2="118" class="history-crosshair" />
+                                                <circle v-if="heroHistoryChart.activePoint" :cx="heroHistoryChart.activePoint.x" :cy="heroHistoryChart.activePoint.y" r="4.5" class="history-point active" />
+                                                <circle v-else-if="heroHistoryChart.points.length === 1" :cx="heroHistoryChart.points[0].x" :cy="heroHistoryChart.points[0].y" r="3.5" class="history-point active" />
                                                 <g v-for="(pt, idx) in heroHistoryChart.points" :key="'hpt-' + idx">
-                                                    <circle :cx="pt.x" :cy="pt.y" :r="heroHistoryHoverIndex === idx ? 4.5 : 2.5" class="history-point" :class="{ active: heroHistoryHoverIndex === idx }"
-                                                        @mouseenter="heroHistoryHoverIndex = idx" @mouseleave="heroHistoryHoverIndex = -1" @click="heroHistoryHoverIndex = idx" />
+                                                    <rect :x="pt.hitX" y="10" :width="pt.hitW" height="114" class="history-hit"
+                                                        @mouseenter="heroHistoryHoverIndex = idx" @click="heroHistoryHoverIndex = idx" />
                                                 </g>
                                                 <text v-for="(xl, idx) in heroHistoryChart.xLabels" :key="'hxl-' + idx" :x="xl.x" y="140" :text-anchor="xl.anchor" class="history-axis-label">{{ xl.label }}</text>
                                             </svg>
@@ -218,44 +217,52 @@
 
                             <div class="hero-bento__metrics">
                                 <div class="hero-metric">
-                                    <span class="hero-metric__label">在线实例</span>
-                                    <strong class="hero-metric__value" :style="{ color: instanceOverview.running > 0 ? 'var(--success-text)' : 'var(--muted)' }">
-                                        {{ instanceOverview.running }} / {{ instanceOverview.total }} 台
+                                    <span class="hero-metric__label">今日出站</span>
+                                    <strong class="hero-metric__value">
+                                        {{ heroHistoryData.today_has_data ? formatTrafficValue(heroHistoryData.today_outbound) : '--' }}
                                     </strong>
-                                    <span class="hero-metric__sub">停机 {{ instanceOverview.stopped }} · 过渡 {{ instanceOverview.other }}</span>
+                                    <span class="hero-metric__sub">{{ heroHistoryData.today_has_data ? '今日累计增量' : '等待今日采样对比' }}</span>
                                 </div>
                                 <div class="hero-metric">
-                                    <span class="hero-metric__label">最高水位</span>
-                                    <strong class="hero-metric__value">{{ formatPercent(instanceOverview.peakPercent) }}%</strong>
-                                    <span class="hero-metric__sub">
-                                        <span>{{ instanceOverview.peakName }}</span>
-                                        <template v-if="instanceOverview.peakTraffic"> · {{ instanceOverview.peakTraffic }}</template>
-                                    </span>
+                                    <span class="hero-metric__label">昨日出站</span>
+                                    <strong class="hero-metric__value">
+                                        {{ heroHistoryData.yesterday_has_data ? formatTrafficValue(heroHistoryData.yesterday_outbound) : '--' }}
+                                    </strong>
+                                    <span class="hero-metric__sub">{{ yesterdayCompareText }}</span>
                                 </div>
                                 <div class="hero-metric">
-                                    <span class="hero-metric__label">保护告警</span>
-                                    <strong class="hero-metric__value" :style="{ color: instanceOverview.alertCount > 0 ? 'var(--danger-text)' : 'var(--success-text)' }">
-                                        {{ instanceOverview.alertCount > 0 ? `${instanceOverview.alertCount} 台异常` : '运行正常' }}
+                                    <span class="hero-metric__label">最少保护余量</span>
+                                    <strong class="hero-metric__value" :style="{ color: heroSummary.minProtectionRatio <= 0.1 ? 'var(--danger-text)' : (heroSummary.minProtectionRatio <= 0.25 ? 'var(--warning-text)' : 'var(--success-text)') }">
+                                        {{ heroSummary.hasPoolQuota ? formatTrafficValue(heroSummary.minProtectionMargin) : '--' }}
                                     </strong>
-                                    <span class="hero-metric__sub">{{ instanceOverview.alertCount > 0 ? '存在超限或采样异常' : '全组流量处于安全区间' }}</span>
+                                    <span class="hero-metric__sub" :title="heroSummary.minProtectionSub">{{ heroSummary.minProtectionSub }}</span>
                                 </div>
                                 <div class="hero-metric" style="border-right: 0;">
-                                    <span class="hero-metric__label">账号组</span>
-                                    <strong class="hero-metric__value">{{ (config.Accounts || []).length }} 组</strong>
-                                    <span class="hero-metric__sub">统一驱动同步与保护</span>
+                                    <span class="hero-metric__label">日均可用合计</span>
+                                    <strong class="hero-metric__value" style="color: var(--accent);">
+                                        {{ heroSummary.hasPoolQuota ? formatTrafficValue(heroSummary.dailyAvailableTotal) : '--' }}
+                                    </strong>
+                                    <span class="hero-metric__sub">本月余 {{ heroSummary.remainingDays }} 天（按保护额度）</span>
                                 </div>
-                                <div class="hero-cost-box">
+                                <div class="hero-cost-box" :title="instanceOverview.billingTitle || ''">
                                     <div class="hero-cost-box__col">
-                                        <span class="hero-cost-box__label">本月总消费</span>
+                                        <span class="hero-cost-box__label">{{ instanceOverview.billingConverted ? '本月总消费 · 折合' : '本月总消费' }}</span>
                                         <strong class="hero-cost-box__val">{{ instanceOverview.billingSummary || '--' }}</strong>
                                     </div>
                                     <div class="hero-cost-box__col" style="text-align: right;">
-                                        <span class="hero-cost-box__label">{{ instanceOverview.avgCost ? `平均每台 (${instanceOverview.total}台)` : '费用中心' }}</span>
+                                        <span class="hero-cost-box__label">{{ instanceOverview.avgCost ? `平均每台 共 ${instanceOverview.total} 台` : '费用中心' }}</span>
                                         <strong class="hero-cost-box__val">{{ instanceOverview.avgCost || '未启用' }}</strong>
                                     </div>
                                 </div>
                             </div>
                         </section>
+
+                        <div v-if="heroForecastAlerts.length > 0" class="hero-forecast-banner" role="status">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="shrink-0" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+                            <span class="hero-forecast-banner__text">
+                                <strong>{{ heroForecastAlerts[0].label }}</strong> · 按本月日均用量，预计月底超出保护阈值 <strong>{{ formatTrafficValue(heroForecastAlerts[0].overBy) }}</strong><template v-if="heroForecastAlerts.length > 1">（另有 {{ heroForecastAlerts.length - 1 }} 个流量池存在超额风险）</template>
+                            </span>
+                        </div>
 
                         <section class="glass-panel instances-bento">
                             <div class="instances-header">
@@ -263,6 +270,9 @@
                                     <h2 class="section-title">实例列表</h2>
                                     <span class="kpi-card__badge" :class="instanceOverview.running > 0 ? 'kpi-card__badge--ok' : 'kpi-card__badge--warn'">
                                         {{ instanceOverview.running }} / {{ instanceOverview.total }} 运行中
+                                    </span>
+                                    <span v-if="oldestSampleText" class="instances-sample-time" title="当前展示实例中最早一次同步采样时间">
+                                        最早采样 {{ oldestSampleText }}
                                     </span>
                                 </div>
 
@@ -302,11 +312,12 @@
                                             <tr>
                                                 <th style="width: 44px;">#</th>
                                                 <th>实例名称</th>
-                                                <th>地域 / 规格</th>
+                                                <th>地域</th>
                                                 <th>状态</th>
                                                 <th>公网 IP</th>
-                                                <th>带宽</th>
-                                                <th>流量用量 / 额度</th>
+                                                <th>带宽上限</th>
+                                                <th>本月出站</th>
+                                                <th>流量池用量 / 额度</th>
                                                 <th style="text-align: right;">操作</th>
                                             </tr>
                                         </thead>
@@ -319,7 +330,7 @@
                                                             {{ inst.remark || inst.instanceName || inst.instanceId }}
                                                         </span>
                                                         <span class="inst-name-cell__sub" :title="inst.instanceId">
-                                                            {{ inst.instanceId }} · {{ inst.accountLabel }}
+                                                            {{ inst.instanceId }}
                                                         </span>
                                                         <div v-if="inst.softFuseState || inst.runWindow?.enabled || inst.pendingEipSwap" class="inst-feature-badges">
                                                             <span v-if="inst.softFuseState" class="inst-feature-badge inst-feature-badge--fuse">已软熔断 ({{ inst.softFuseState === 'eip' ? 'EIP' : '安全组' }})</span>
@@ -347,15 +358,23 @@
                                                     <div class="text-[11px] text-[var(--muted)]">{{ inst.publicIpMode === 'eip' ? 'EIP' : 'ECS 公网' }}</div>
                                                 </td>
                                                 <td class="tabular-nums font-semibold">{{ formatPublicBandwidth(inst) }}</td>
+                                                <td class="tabular-nums">
+                                                    <span v-if="inst.trafficScope === 'account'" class="inst-scope-tag">账号共享</span>
+                                                    <span v-else-if="hasTrafficIssue(inst)" class="text-xs text-[var(--danger-text)]">异常</span>
+                                                    <span v-else class="font-semibold text-[var(--text)]">{{ formatTrafficValue(inst.flow_used) }}</span>
+                                                </td>
                                                 <td>
                                                     <div class="inst-table-traffic">
                                                         <div class="inst-table-traffic__meta">
                                                             <span v-if="hasTrafficIssue(inst)" class="text-[var(--danger-text)]">{{ trafficIssueText(inst) }}</span>
-                                                            <span v-else>{{ formatTrafficValue(inst.flow_used) }} / {{ inst.flow_total }} GB</span>
+                                                            <span v-else>
+                                                                <template v-if="inst.trafficScope === 'account'">共享 </template>{{ formatTrafficValue(inst.flow_used) }} / {{ inst.flow_total }} GB
+                                                            </span>
                                                             <span class="text-[var(--muted)]">{{ formatPercent(inst.percentageOfUse) }}%</span>
                                                         </div>
-                                                        <div class="progress-track" style="height: 6px;">
+                                                        <div class="inst-progress-track">
                                                             <div class="progress-fill" :class="{ warning: inst.rate95 }" :style="{ width: Math.min(inst.percentageOfUse, 100) + '%' }"></div>
+                                                            <span class="inst-progress-threshold" :style="{ left: Math.min(heroSummary.threshold, 100) + '%' }" :title="`保护阈值 ${heroSummary.threshold}%`"></span>
                                                         </div>
                                                     </div>
                                                 </td>
@@ -365,20 +384,14 @@
                                                     </div>
                                                     <div v-else class="inst-row-actions">
                                                         <button v-if="inst.softFuseState" type="button" @click="recoverInstanceSoftFuse(inst.id)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(inst.id)">解除熔断</button>
-                                                        <button v-if="inst.pendingEipSwap" type="button" @click="confirmEipSwapAction(inst)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(inst.id)">确认释放旧 IP</button>
-                                                        <button v-if="inst.pendingEipSwap" type="button" @click="rollbackEipSwapAction(inst)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(inst.id)">回退旧 IP</button>
                                                         <button v-if="inst.instanceStatus === 'Stopped' || inst.instanceStatus === 'Unknown'" @click="controlInstance(inst.id, 'start')" class="link-btn link-btn--success" :disabled="isRefreshingInstance(inst.id)">开机</button>
                                                         <button v-if="inst.instanceStatus === 'Running'" @click="controlInstance(inst.id, 'stop')" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(inst.id)">停机</button>
-                                                        <button v-if="canReplaceIp(inst)" @click="openEipSwapModal(inst)" class="link-btn" :disabled="isRefreshingInstance(inst.id)">换 IP</button>
-                                                        <button type="button" @click="openWindowModal(inst)" class="link-btn">时间窗</button>
-                                                        <button type="button" @click="openTrafficHistory(inst)" class="link-btn">趋势</button>
-                                                        <button type="button" @click="refreshInstanceCard(inst.id)" class="link-btn" :disabled="isRefreshingInstance(inst.id)">{{ isRefreshingInstance(inst.id) ? '刷新中' : '刷新' }}</button>
-                                                        <button @click="deleteInstance(inst.id)" class="link-btn link-btn--danger" :disabled="isRefreshingInstance(inst.id)">释放</button>
+                                                        <button type="button" @click="openInstanceDetail(inst)" class="link-btn">详情</button>
                                                     </div>
                                                 </td>
                                             </tr>
                                             <tr v-if="filteredStatusInstances.length === 0">
-                                                <td colspan="8" class="py-10 text-center text-sm text-[var(--muted)]">暂无匹配的实例数据，可点击“同步实例”或调整筛选条件。</td>
+                                                <td colspan="9" class="py-10 text-center text-sm text-[var(--muted)]">暂无匹配的实例数据，可点击“同步实例”或调整筛选条件。</td>
                                             </tr>
                                         </tbody>
                                     </table>
@@ -414,23 +427,19 @@
                                                 <span>{{ item.trafficScope === 'account' ? '账号共享流量' : 'CMS 流量' }}</span>
                                                 <span><strong>{{ formatTrafficValue(item.flow_used) }}</strong> / {{ item.flow_total }} GB ({{ formatPercent(item.percentageOfUse) }}%)</span>
                                             </div>
-                                            <div class="progress-track" style="height: 6px;">
+                                            <div class="inst-progress-track">
                                                 <div class="progress-fill" :class="{ warning: item.rate95 }" :style="{ width: Math.min(item.percentageOfUse, 100) + '%' }"></div>
+                                                <span class="inst-progress-threshold" :style="{ left: Math.min(heroSummary.threshold, 100) + '%' }"></span>
                                             </div>
                                         </div>
                                         <div class="inst-card__foot">
                                             <div class="flex flex-wrap gap-1.5">
                                                 <button v-if="item.softFuseState" type="button" @click="recoverInstanceSoftFuse(item.id)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">解除熔断</button>
-                                                <button v-if="item.pendingEipSwap" type="button" @click="confirmEipSwapAction(item)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">确认释放旧 IP</button>
-                                                <button v-if="item.pendingEipSwap" type="button" @click="rollbackEipSwapAction(item)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">回退旧 IP</button>
                                                 <button v-if="item.instanceStatus === 'Stopped' || item.instanceStatus === 'Unknown'" @click="controlInstance(item.id, 'start')" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">开机</button>
                                                 <button v-if="item.instanceStatus === 'Running'" @click="controlInstance(item.id, 'stop')" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">停机</button>
-                                                <button v-if="canReplaceIp(item)" @click="openEipSwapModal(item)" class="link-btn" :disabled="isRefreshingInstance(item.id)">换 IP</button>
                                             </div>
                                             <div class="flex flex-wrap gap-1.5">
-                                                <button type="button" @click="openWindowModal(item)" class="link-btn">时间窗</button>
-                                                <button type="button" @click="openTrafficHistory(item)" class="link-btn">趋势</button>
-                                                <button @click="deleteInstance(item.id)" class="link-btn link-btn--danger" :disabled="isRefreshingInstance(item.id)">释放</button>
+                                                <button type="button" @click="openInstanceDetail(item)" class="link-btn">详情</button>
                                             </div>
                                         </div>
                                     </article>
@@ -474,11 +483,12 @@
 
                                     <div class="inst-card__traffic">
                                         <div class="inst-card__traffic-meta">
-                                            <span>{{ item.trafficScope === 'account' ? '账号聚合流量' : 'CMS 实例流量' }}</span>
+                                            <span>{{ item.trafficScope === 'account' ? '账号共享流量' : 'CMS 实例流量' }}</span>
                                             <span><strong>{{ formatTrafficValue(item.flow_used) }}</strong> / {{ item.flow_total }} GB · {{ formatPercent(item.percentageOfUse) }}%</span>
                                         </div>
-                                        <div class="progress-track" style="height: 6px;" role="progressbar" :aria-valuenow="item.percentageOfUse" aria-valuemin="0" aria-valuemax="100">
+                                        <div class="inst-progress-track" role="progressbar" :aria-valuenow="item.percentageOfUse" aria-valuemin="0" aria-valuemax="100">
                                             <div class="progress-fill" :class="{ warning: item.rate95 }" :style="{ width: Math.min(item.percentageOfUse, 100) + '%' }"></div>
+                                            <span class="inst-progress-threshold" :style="{ left: Math.min(heroSummary.threshold, 100) + '%' }" :title="`保护阈值 ${heroSummary.threshold}%`"></span>
                                         </div>
                                         <p v-if="hasTrafficIssue(item)" class="text-xs text-[var(--danger-text)]">{{ trafficIssueText(item) }}</p>
                                     </div>
@@ -490,17 +500,12 @@
                                         <template v-else>
                                             <div class="flex flex-wrap gap-1.5">
                                                 <button v-if="item.softFuseState" type="button" @click="recoverInstanceSoftFuse(item.id)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">解除熔断</button>
-                                                <button v-if="item.pendingEipSwap" type="button" @click="confirmEipSwapAction(item)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">确认释放旧 IP</button>
-                                                <button v-if="item.pendingEipSwap" type="button" @click="rollbackEipSwapAction(item)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">回退旧 IP</button>
                                                 <button v-if="item.instanceStatus === 'Stopped' || item.instanceStatus === 'Unknown'" @click="controlInstance(item.id, 'start')" class="link-btn link-btn--success" :disabled="isRefreshingInstance(item.id)">开机</button>
                                                 <button v-if="item.instanceStatus === 'Running'" @click="controlInstance(item.id, 'stop')" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(item.id)">停机</button>
-                                                <button v-if="canReplaceIp(item)" @click="openEipSwapModal(item)" class="link-btn" :disabled="isRefreshingInstance(item.id)">换 IP</button>
                                             </div>
                                             <div class="flex flex-wrap gap-1.5">
-                                                <button type="button" @click="openWindowModal(item)" class="link-btn">时间窗</button>
                                                 <button type="button" @click="openTrafficHistory(item)" class="link-btn">趋势</button>
-                                                <button type="button" @click="refreshInstanceCard(item.id)" class="link-btn" :disabled="isRefreshingInstance(item.id)">{{ isRefreshingInstance(item.id) ? '刷新中' : '刷新' }}</button>
-                                                <button @click="deleteInstance(item.id)" class="link-btn link-btn--danger" :disabled="isRefreshingInstance(item.id)">释放</button>
+                                                <button type="button" @click="openInstanceDetail(item)" class="link-btn">详情</button>
                                             </div>
                                         </template>
                                     </div>
@@ -1742,6 +1747,7 @@
                     <div class="manage-head-actions">
                         <div class="view-switch" role="group" aria-label="时间范围">
                             <button type="button" @click="historyRange = '24h'; historyHoverIndex = -1" class="view-switch__btn" :class="{ active: historyRange === '24h' }">近 24 小时</button>
+                            <button type="button" @click="historyRange = '7d'; historyHoverIndex = -1" class="view-switch__btn" :class="{ active: historyRange === '7d' }">近 7 天</button>
                             <button type="button" @click="historyRange = '30d'; historyHoverIndex = -1" class="view-switch__btn" :class="{ active: historyRange === '30d' }">近 30 天</button>
                         </div>
                         <button type="button" @click="closeTrafficHistory" class="ghost-button">关闭</button>
@@ -1764,11 +1770,11 @@
                             </span>
                             <span>最新 <strong>{{ formatTrafficValue(historyChart.latestValue) }}</strong></span>
                         </div>
-                        <svg viewBox="0 0 640 220" class="history-svg" role="img" aria-label="实例流量趋势折线图">
+                        <svg viewBox="0 0 640 220" class="history-svg" role="img" aria-label="实例流量趋势折线图" @mouseleave="historyHoverIndex = -1">
                             <defs>
                                 <linearGradient id="ecsHistoryAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.28" />
-                                    <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.02" />
+                                    <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.26" />
+                                    <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01" />
                                 </linearGradient>
                             </defs>
                             <g v-for="(tick, idx) in historyChart.yTicks" :key="'tick-' + idx">
@@ -1776,10 +1782,13 @@
                                 <text :x="historyChart.padLeft - 8" :y="tick.y + 4" text-anchor="end" class="history-axis-label">{{ tick.label }}</text>
                             </g>
                             <path v-if="historyChart.areaPath" :d="historyChart.areaPath" fill="url(#ecsHistoryAreaGrad)" />
-                            <polyline v-if="historyChart.polyline" :points="historyChart.polyline" class="history-line" />
+                            <path v-if="historyChart.linePath" :d="historyChart.linePath" class="history-line" />
+                            <line v-if="historyChart.activePoint" :x1="historyChart.activePoint.x" :x2="historyChart.activePoint.x" :y1="14" :y2="190" class="history-crosshair" />
+                            <circle v-if="historyChart.activePoint" :cx="historyChart.activePoint.x" :cy="historyChart.activePoint.y" r="5" class="history-point active" />
+                            <circle v-else-if="historyChart.points.length === 1" :cx="historyChart.points[0].x" :cy="historyChart.points[0].y" r="4" class="history-point active" />
                             <g v-for="(pt, idx) in historyChart.points" :key="'pt-' + idx">
-                                <circle :cx="pt.x" :cy="pt.y" :r="historyHoverIndex === idx ? 5 : 3" class="history-point" :class="{ active: historyHoverIndex === idx }"
-                                    @mouseenter="historyHoverIndex = idx" @mouseleave="historyHoverIndex = -1" @click="historyHoverIndex = idx" />
+                                <rect :x="pt.hitX" y="10" :width="pt.hitW" height="186" class="history-hit"
+                                    @mouseenter="historyHoverIndex = idx" @click="historyHoverIndex = idx" />
                             </g>
                             <text v-for="(xl, idx) in historyChart.xLabels" :key="'xl-' + idx" :x="xl.x" y="210" :text-anchor="xl.anchor" class="history-axis-label">{{ xl.label }}</text>
                         </svg>
@@ -2044,6 +2053,107 @@
                     <button type="button" @click="saveWindowModal" class="solid-button" :disabled="savingWindowModal">
                         {{ savingWindowModal ? '保存中...' : '保存时间窗' }}
                     </button>
+                </div>
+            </div>
+        </div>
+
+        <div v-if="showInstanceDetailModal && detailInstance" class="account-modal-overlay" @click.self="closeInstanceDetail">
+            <div class="glass-panel account-modal inst-detail-modal" role="dialog" aria-modal="true" aria-labelledby="inst-detail-title">
+                <div class="section-head">
+                    <div class="min-w-0">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <h2 id="inst-detail-title" class="section-title truncate">{{ detailInstance.remark || detailInstance.instanceName || detailInstance.instanceId }}</h2>
+                            <span v-if="!(detailInstance.status === 'Stopped' && detailInstance.stoppedMode === 'StopCharging')" class="inst-status-tag" :class="statusClass(detailInstance.instanceStatus)">
+                                {{ statusText(detailInstance.instanceStatus) }}
+                            </span>
+                            <span v-else class="inst-status-tag status-unknown">节省停机</span>
+                        </div>
+                        <p class="mt-1 text-xs text-[var(--muted)] font-mono flex items-center gap-2 flex-wrap">
+                            <span>{{ detailInstance.instanceId }}</span>
+                            <span>·</span>
+                            <span>{{ detailInstance.accountLabel }}</span>
+                            <template v-if="detailInstance.updatedAt">
+                                <span>·</span>
+                                <span>采样 {{ formatSampleTime(detailInstance.updatedAt) }}</span>
+                            </template>
+                        </p>
+                    </div>
+                    <button type="button" @click="closeInstanceDetail" class="ghost-button compact-button">关闭</button>
+                </div>
+
+                <div class="inst-detail-grid">
+                    <div class="inst-detail-card">
+                        <span class="subtle-label">基础配置</span>
+                        <div class="inst-detail-kv">
+                            <div><span>地域</span><strong>{{ getRegionName(detailInstance.regionId) }}</strong></div>
+                            <div><span>规格</span><strong class="tabular-nums">{{ formatInstanceSpec(detailInstance) }}</strong></div>
+                            <div><span>带宽上限</span><strong class="tabular-nums">{{ formatPublicBandwidth(detailInstance) }}</strong></div>
+                            <div><span>镜像系统</span><strong class="truncate" :title="detailInstance.osName || '-'">{{ detailInstance.osName || '-' }}</strong></div>
+                        </div>
+                    </div>
+
+                    <div class="inst-detail-card">
+                        <span class="subtle-label">网络与公网 IP</span>
+                        <div class="inst-detail-kv">
+                            <div>
+                                <span>公网 IP</span>
+                                <button v-if="detailInstance.publicIp" type="button" @click="copyCredential(detailInstance.publicIp)" class="ip-copy-button" title="点击复制公网 IP">
+                                    <span class="privacy-sensitive">{{ detailInstance.publicIp }}</span>
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                                </button>
+                                <strong v-else>-</strong>
+                            </div>
+                            <div><span>内网 IP</span><strong class="font-mono text-xs privacy-sensitive">{{ detailInstance.privateIp || '-' }}</strong></div>
+                            <div><span>公网模式</span><strong>{{ detailInstance.publicIpMode === 'eip' ? '弹性公网 IP (EIP)' : 'ECS 固定公网' }}</strong></div>
+                            <div>
+                                <span>运行时间窗</span>
+                                <strong>{{ detailInstance.runWindow?.enabled ? ((detailInstance.runWindow.dailyStart && detailInstance.runWindow.dailyEnd ? `${detailInstance.runWindow.dailyStart}-${detailInstance.runWindow.dailyEnd}` : '') + (detailInstance.runWindow.monthDays ? ` (${detailInstance.runWindow.monthDays})` : '') || '已启用') : '未启用' }}</strong>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="inst-detail-card" style="margin-top: 12px;">
+                    <div class="inst-card__traffic-meta">
+                        <span class="font-semibold text-[var(--text)]">{{ detailInstance.trafficScope === 'account' ? '流量池用量（账号共享 CDT）' : '实例流量用量（CMS）' }}</span>
+                        <span class="tabular-nums"><strong>{{ formatTrafficValue(detailInstance.flow_used) }}</strong> / {{ detailInstance.flow_total }} GB ({{ formatPercent(detailInstance.percentageOfUse) }}%)</span>
+                    </div>
+                    <div class="inst-progress-track" style="margin-top: 8px; height: 8px;">
+                        <div class="progress-fill" :class="{ warning: detailInstance.rate95 }" :style="{ width: Math.min(detailInstance.percentageOfUse, 100) + '%' }"></div>
+                        <span class="inst-progress-threshold" :style="{ left: Math.min(heroSummary.threshold, 100) + '%' }" :title="`保护阈值 ${heroSummary.threshold}%`"></span>
+                    </div>
+                    <p v-if="hasTrafficIssue(detailInstance)" class="mt-2 text-xs text-[var(--danger-text)]">{{ trafficIssueText(detailInstance) }}</p>
+                    <div v-if="detailInstance.softFuseState" class="inst-detail-callout inst-detail-callout--danger">
+                        <span>当前处于软熔断状态（{{ detailInstance.softFuseState === 'eip' ? '已解绑 EIP' : '已阻断安全组出站' }}）</span>
+                        <button type="button" @click="recoverInstanceSoftFuse(detailInstance.id)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(detailInstance.id)">解除熔断</button>
+                    </div>
+                    <div v-if="detailInstance.pendingEipSwap" class="inst-detail-callout inst-detail-callout--warn">
+                        <span>存在待确认的无损换 IP（旧 IP：<strong class="font-mono privacy-sensitive">{{ detailInstance.pendingEipSwap.oldIp }}</strong>）</span>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" @click="confirmEipSwapAction(detailInstance)" class="link-btn link-btn--success" :disabled="isRefreshingInstance(detailInstance.id)">确认释放旧 IP</button>
+                            <button type="button" @click="rollbackEipSwapAction(detailInstance)" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(detailInstance.id)">回退旧 IP</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div v-if="isAdmin" class="inst-detail-actions">
+                    <div v-if="detailInstance.operationLocked || detailInstance.instanceStatus === 'Releasing'" class="text-xs font-semibold text-[var(--warning-text)]">
+                        当前实例正在释放或已锁定，暂不可操作。
+                    </div>
+                    <template v-else>
+                        <div class="flex flex-wrap gap-2">
+                            <button v-if="detailInstance.instanceStatus === 'Stopped' || detailInstance.instanceStatus === 'Unknown'" type="button" @click="controlInstance(detailInstance.id, 'start')" class="link-btn link-btn--success" :disabled="isRefreshingInstance(detailInstance.id)">开机</button>
+                            <button v-if="detailInstance.instanceStatus === 'Running'" type="button" @click="controlInstance(detailInstance.id, 'stop')" class="link-btn link-btn--warn" :disabled="isRefreshingInstance(detailInstance.id)">停机</button>
+                            <button type="button" @click="refreshInstanceCard(detailInstance.id)" class="link-btn" :disabled="isRefreshingInstance(detailInstance.id)">{{ isRefreshingInstance(detailInstance.id) ? '刷新中...' : '刷新状态' }}</button>
+                            <button type="button" @click="openTrafficHistory(detailInstance)" class="link-btn">流量趋势</button>
+                            <button v-if="canReplaceIp(detailInstance)" type="button" @click="openEipSwapModal(detailInstance)" class="link-btn" :disabled="isRefreshingInstance(detailInstance.id)">无损换 IP</button>
+                            <button type="button" @click="openWindowModal(detailInstance)" class="link-btn">运行时间窗</button>
+                        </div>
+                        <div class="inst-detail-danger">
+                            <span class="text-xs text-[var(--muted)]">危险操作：释放实例不可恢复</span>
+                            <button type="button" @click="deleteInstance(detailInstance.id)" class="link-btn link-btn--danger" :disabled="isRefreshingInstance(detailInstance.id)">释放实例</button>
+                        </div>
+                    </template>
                 </div>
             </div>
         </div>
@@ -2977,17 +3087,28 @@
 
                 const statusFilter = ref({ account: '', region: '', status: '', search: '' });
                 const heroPoolFilter = ref('');
-                const heroHistoryAccountId = ref(0);
+                const oldestSampleAt = ref(0);
                 const heroHistoryRange = ref('24h');
                 const heroHistoryLoading = ref(false);
-                const heroHistoryData = ref({ history_24h: [], history_30d: [] });
+                const heroHistoryData = ref({
+                    history_24h: [],
+                    history_7d: [],
+                    history_30d: [],
+                    today_outbound: 0,
+                    today_has_data: false,
+                    yesterday_outbound: 0,
+                    yesterday_has_data: false
+                });
                 const heroHistoryHoverIndex = ref(-1);
+                const showInstanceDetailModal = ref(false);
+                const detailInstanceId = ref(0);
+                const detailInstanceSnapshot = ref(null);
                 const showHistoryModal = ref(false);
                 const historyLoading = ref(false);
                 const historyError = ref('');
                 const historyRange = ref('24h');
                 const historyInstance = ref(null);
-                const historyData = ref({ history_24h: [], history_30d: [] });
+                const historyData = ref({ history_24h: [], history_7d: [], history_30d: [] });
                 const historyHoverIndex = ref(-1);
                 let statusInterval = null;
                 let manageInterval = null;
@@ -3298,14 +3419,36 @@
                         const cur = acc.billing.currency || 'CNY';
                         totalsByCurrency.set(cur, (totalsByCurrency.get(cur) || 0) + cost);
                     });
-                    const billingSummary = Array.from(totalsByCurrency.entries())
+                    const rawSummary = Array.from(totalsByCurrency.entries())
                         .map(([cur, total]) => formatCurrencyValue(total, cur))
                         .join(' + ');
-                    const avgCost = list.length > 0 && totalsByCurrency.size > 0
-                        ? Array.from(totalsByCurrency.entries())
+                    const USD_TO_CNY_REF = 7.25;
+                    let billingSummary = rawSummary;
+                    let billingConverted = false;
+                    let billingTitle = '';
+                    let avgCost = '';
+                    if (totalsByCurrency.size > 1) {
+                        let convertedCNY = 0;
+                        let allConvertible = true;
+                        totalsByCurrency.forEach((amount, cur) => {
+                            if (cur === 'CNY' || cur === 'RMB') convertedCNY += amount;
+                            else if (cur === 'USD') convertedCNY += amount * USD_TO_CNY_REF;
+                            else allConvertible = false;
+                        });
+                        if (allConvertible) {
+                            billingConverted = true;
+                            billingSummary = formatCurrencyValue(convertedCNY, 'CNY');
+                            billingTitle = `原始汇总：${rawSummary}（按参考汇率 1 USD ≈ ¥${USD_TO_CNY_REF} 折合）`;
+                            if (list.length > 0) {
+                                avgCost = formatCurrencyValue(convertedCNY / list.length, 'CNY');
+                            }
+                        }
+                    }
+                    if (!avgCost && list.length > 0 && totalsByCurrency.size > 0) {
+                        avgCost = Array.from(totalsByCurrency.entries())
                             .map(([cur, total]) => formatCurrencyValue(total / list.length, cur))
-                            .join(' + ')
-                        : '';
+                            .join(' + ');
+                    }
 
                     return {
                         total: list.length,
@@ -3318,19 +3461,70 @@
                         peakTraffic,
                         peakLabel,
                         billingSummary,
+                        billingConverted,
+                        billingTitle,
                         avgCost
                     };
                 });
+
+                const formatSampleTime = (ts) => {
+                    const sec = Number(ts || 0);
+                    if (!Number.isFinite(sec) || sec <= 0) return '';
+                    const d = new Date(sec * 1000);
+                    if (Number.isNaN(d.getTime())) return '';
+                    const pad = (n) => String(n).padStart(2, '0');
+                    return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                };
+
+                const oldestSampleText = computed(() => {
+                    const list = filteredStatusInstances.value || [];
+                    let minTs = 0;
+                    list.forEach((item) => {
+                        const t = Number(item?.updatedAt || 0);
+                        if (t > 0 && (minTs === 0 || t < minTs)) minTs = t;
+                    });
+                    if (minTs === 0 && oldestSampleAt.value > 0) {
+                        minTs = oldestSampleAt.value;
+                    }
+                    return formatSampleTime(minTs);
+                });
+
+                const detailInstance = computed(() => {
+                    if (!detailInstanceId.value) return detailInstanceSnapshot.value;
+                    return (statusInstances.value || []).find((item) => item.id === detailInstanceId.value) || detailInstanceSnapshot.value;
+                });
+
+                const openInstanceDetail = (inst) => {
+                    if (!inst) return;
+                    detailInstanceId.value = inst.id || 0;
+                    detailInstanceSnapshot.value = inst;
+                    showInstanceDetailModal.value = true;
+                };
+
+                const closeInstanceDetail = () => {
+                    showInstanceDetailModal.value = false;
+                };
 
                 const heroSummary = computed(() => {
                     const list = (statusInstances.value || []).filter((item) => (
                         !heroPoolFilter.value || item.groupKey === heroPoolFilter.value
                     ));
+                    const groupNameByKey = new Map();
+                    (config.value?.Accounts || []).forEach((acc) => {
+                        const key = acc.groupKey || `${acc.AccessKeyId}|${acc.regionId}`;
+                        groupNameByKey.set(key, acc.remark || `${acc.AccessKeyId} / ${acc.regionId}`);
+                    });
                     const groups = new Map();
                     list.forEach((item) => {
                         const key = item.groupKey || String(item.id);
                         if (!groups.has(key)) {
-                            groups.set(key, { used: 0, total: 0, accountScoped: false });
+                            groups.set(key, {
+                                key,
+                                label: groupNameByKey.get(key) || item.remark || item.accountLabel || item.instanceId,
+                                used: 0,
+                                total: 0,
+                                accountScoped: false
+                            });
                         }
                         const g = groups.get(key);
                         const used = Math.max(0, Number(item.flow_used) || 0);
@@ -3343,28 +3537,160 @@
                             g.used += used;
                         }
                     });
-                    let used = 0;
-                    let total = 0;
-                    groups.forEach((g) => {
-                        used += g.used;
-                        total += g.total;
-                    });
-                    if (total === 0 && (config.value?.Accounts || []).length > 0) {
+                    if (groups.size === 0 && (config.value?.Accounts || []).length > 0) {
                         (config.value.Accounts || []).forEach((acc) => {
                             const key = acc.groupKey || `${acc.AccessKeyId}|${acc.regionId}`;
                             if (heroPoolFilter.value && key !== heroPoolFilter.value) return;
-                            total += Math.max(0, Number(acc.maxTraffic) || 0);
+                            const quota = Math.max(0, Number(acc.maxTraffic) || 0);
+                            groups.set(key, {
+                                key,
+                                label: acc.remark || `${acc.AccessKeyId} / ${acc.regionId}`,
+                                used: 0,
+                                total: quota,
+                                accountScoped: false
+                            });
                         });
                     }
+
                     const thresholdRaw = Number(config.value?.traffic_threshold || 95);
                     const threshold = Number.isFinite(thresholdRaw) && thresholdRaw > 0 && thresholdRaw <= 100 ? thresholdRaw : 95;
+                    const actionLabelMap = {
+                        stop_and_notify: '停机',
+                        soft_fuse_eip: '软熔断',
+                        soft_fuse_sg: '软熔断',
+                        notify_only: '仅通知'
+                    };
+                    const actionLabel = actionLabelMap[config.value?.threshold_action] || '停机';
+
+                    let used = 0;
+                    let total = 0;
+                    let protectionRemainingTotal = 0;
+                    let minProtectionMargin = Infinity;
+                    let minProtectionRatio = 1;
+                    let minProtectionPoolName = '';
+                    const poolQuotas = new Set();
+                    const pools = [];
+
+                    groups.forEach((g) => {
+                        used += g.used;
+                        total += g.total;
+                        if (g.total > 0) {
+                            poolQuotas.add(g.total);
+                            const protLimit = g.total * (threshold / 100);
+                            const margin = Math.max(0, protLimit - g.used);
+                            const ratio = protLimit > 0 ? margin / protLimit : 0;
+                            protectionRemainingTotal += margin;
+                            if (margin < minProtectionMargin) {
+                                minProtectionMargin = margin;
+                                minProtectionRatio = ratio;
+                                minProtectionPoolName = g.label;
+                            }
+                            pools.push({ ...g, protLimit, margin });
+                        }
+                    });
+
+                    const hasPoolQuota = total > 0 && Number.isFinite(minProtectionMargin);
+                    if (!hasPoolQuota) {
+                        minProtectionMargin = 0;
+                        minProtectionRatio = 1;
+                    }
                     const percent = total > 0 ? (used / total) * 100 : 0;
                     const remaining = Math.max(0, total - used);
-                    return { used, total, remaining, percent, threshold };
+
+                    const now = new Date();
+                    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+                    const remainingDays = Math.max(1, daysInMonth - now.getDate() + 1);
+                    const dailyAvailableTotal = hasPoolQuota ? protectionRemainingTotal / remainingDays : 0;
+
+                    let policySummary = `${threshold}% ${actionLabel}`;
+                    if (poolQuotas.size === 1) {
+                        const singleQuota = Array.from(poolQuotas)[0];
+                        policySummary = groups.size > 1
+                            ? `每池 ${singleQuota} GB · ${threshold}% ${actionLabel}`
+                            : `额度 ${singleQuota} GB · ${threshold}% ${actionLabel}`;
+                    } else if (groups.size > 1) {
+                        policySummary = `${groups.size} 个流量池 · ${threshold}% ${actionLabel}`;
+                    }
+
+                    const minProtectionSub = hasPoolQuota
+                        ? `${minProtectionPoolName || '当前池'} · 距 ${threshold}% 阈值`
+                        : '暂无有效流量池额度';
+
+                    return {
+                        used,
+                        total,
+                        remaining,
+                        percent,
+                        threshold,
+                        policySummary,
+                        hasPoolQuota,
+                        minProtectionMargin,
+                        minProtectionRatio,
+                        minProtectionSub,
+                        remainingDays,
+                        dailyAvailableTotal,
+                        pools
+                    };
                 });
 
+                const heroForecastAlerts = computed(() => {
+                    const pools = heroSummary.value.pools || [];
+                    if (!pools.length) return [];
+                    const now = new Date();
+                    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+                    const elapsedDays = Math.max(now.getDate() - 1 + now.getHours() / 24, 1);
+                    const alerts = [];
+                    pools.forEach((pool) => {
+                        if (pool.used <= 0 || pool.protLimit <= 0) return;
+                        const dailyAvg = pool.used / elapsedDays;
+                        const projected = dailyAvg * daysInMonth;
+                        if (projected > pool.protLimit) {
+                            alerts.push({
+                                key: pool.key,
+                                label: pool.label,
+                                projected,
+                                overBy: projected - pool.protLimit
+                            });
+                        }
+                    });
+                    alerts.sort((a, b) => b.overBy - a.overBy);
+                    return alerts;
+                });
+
+                const yesterdayCompareText = computed(() => {
+                    if (!heroHistoryData.value.yesterday_has_data) return '暂无昨日对比数据';
+                    if (!heroHistoryData.value.today_has_data) return '昨日全天出站';
+                    const diff = Number(heroHistoryData.value.today_outbound || 0) - Number(heroHistoryData.value.yesterday_outbound || 0);
+                    if (Math.abs(diff) < 0.01) return '今日与昨日基本持平';
+                    return diff > 0
+                        ? `今日较昨日 +${formatTrafficValue(diff)}`
+                        : `今日较昨日 -${formatTrafficValue(Math.abs(diff))}`;
+                });
+
+                const buildSmoothSvgPath = (points) => {
+                    if (!points.length) return '';
+                    if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+                    let d = `M ${points[0].x} ${points[0].y}`;
+                    for (let i = 0; i < points.length - 1; i++) {
+                        const p0 = points[Math.max(i - 1, 0)];
+                        const p1 = points[i];
+                        const p2 = points[i + 1];
+                        const p3 = points[Math.min(i + 2, points.length - 1)];
+                        const cp1x = p1.x + (p2.x - p0.x) / 6;
+                        const cp1y = p1.y + (p2.y - p0.y) / 6;
+                        const cp2x = p2.x - (p3.x - p1.x) / 6;
+                        const cp2y = p2.y - (p3.y - p1.y) / 6;
+                        const minY = Math.min(p1.y, p2.y);
+                        const maxY = Math.max(p1.y, p2.y);
+                        const c1y = Math.max(minY, Math.min(maxY, cp1y));
+                        const c2y = Math.max(minY, Math.min(maxY, cp2y));
+                        d += ` C ${cp1x.toFixed(1)} ${c1y.toFixed(1)}, ${cp2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x} ${p2.y}`;
+                    }
+                    return d;
+                };
+
                 const buildHistoryChart = (raw, range, hoverIndex, width, height) => {
-                    const padLeft = 46;
+                    const padLeft = 52;
                     const padRight = 14;
                     const padTop = 14;
                     const padBottom = 30;
@@ -3372,42 +3698,76 @@
                     const plotHeight = height - padTop - padBottom;
 
                     if (!raw || !raw.length) {
-                        return { padLeft, yTicks: [], xLabels: [], points: [], polyline: '', areaPath: '', maxValue: 0, latestValue: 0, activePoint: null };
+                        return { padLeft, yTicks: [], xLabels: [], points: [], polyline: '', linePath: '', areaPath: '', maxValue: 0, latestValue: 0, activePoint: null };
                     }
 
                     const values = raw.map((item) => Math.max(0, Number(item.value) || 0));
+                    const rawMin = Math.min(...values);
                     const rawMax = Math.max(...values, 0);
-                    const rawTarget = rawMax <= 0 ? 3 : rawMax * 1.12;
-                    const rawStep = rawTarget / 3;
-                    const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
-                    const norm = rawStep / mag;
-                    const niceMult = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
-                    const step = niceMult * mag;
-                    const yMax = step * 3;
-                    const yTicks = [0, 1, 2, 3].map((idx) => {
-                        const val = step * idx;
-                        const label = val === 0
-                            ? '0G'
-                            : (val >= 1 ? `${Number(val.toFixed(1))}G` : `${Math.round(val * 1024)}M`);
+                    const tickCount = 4;
+
+                    let yMin = 0;
+                    let yMax = 3;
+                    if (rawMax > 0) {
+                        const span = rawMax - rawMin;
+                        if (rawMin > 0 && span > 0 && span < rawMax * 0.65) {
+                            const pad = Math.max(span * 0.2, rawMax * 0.01);
+                            const low = Math.max(0, rawMin - pad);
+                            const high = rawMax + pad;
+                            const rawStep = (high - low) / tickCount;
+                            const mag = Math.pow(10, Math.floor(Math.log10(rawStep || 1)));
+                            const norm = rawStep / mag;
+                            const niceMult = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+                            const step = niceMult * mag;
+                            yMin = Math.max(0, Math.floor(low / step) * step);
+                            yMax = Math.ceil(high / step) * step;
+                            if (yMax <= yMin) yMax = yMin + step * tickCount;
+                        } else {
+                            const rawTarget = rawMax * 1.12;
+                            const rawStep = rawTarget / tickCount;
+                            const mag = Math.pow(10, Math.floor(Math.log10(rawStep || 1)));
+                            const norm = rawStep / mag;
+                            const niceMult = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+                            const step = niceMult * mag;
+                            yMin = 0;
+                            yMax = step * tickCount;
+                        }
+                    }
+
+                    const formatAxisValue = (val) => {
+                        if (val <= 0) return '0 GB';
+                        if (val >= 1) return `${Number(val.toFixed(val >= 10 ? 0 : 1))} GB`;
+                        return `${Math.round(val * 1024)} MB`;
+                    };
+
+                    const yRange = Math.max(yMax - yMin, 1e-6);
+                    const yTicks = Array.from({ length: tickCount + 1 }, (_, idx) => {
+                        const val = yMin + (yRange * idx) / tickCount;
                         return {
-                            y: Number((padTop + plotHeight * (1 - idx / 3)).toFixed(1)),
-                            label
+                            y: Number((padTop + plotHeight * (1 - idx / tickCount)).toFixed(1)),
+                            label: formatAxisValue(val)
                         };
                     });
 
                     const count = raw.length;
+                    const stepX = count > 1 ? plotWidth / (count - 1) : plotWidth;
                     const points = raw.map((item, idx) => {
                         const val = Math.max(0, Number(item.value) || 0);
                         const x = count === 1
                             ? padLeft + plotWidth / 2
-                            : padLeft + (plotWidth * idx) / (count - 1);
-                        const y = padTop + plotHeight * (1 - val / yMax);
-                        const label = range === '30d'
-                            ? String(item.date || '').slice(5)
-                            : String(item.time || '');
+                            : padLeft + stepX * idx;
+                        const clampedRatio = Math.max(0, Math.min(1, (val - yMin) / yRange));
+                        const y = padTop + plotHeight * (1 - clampedRatio);
+                        const label = range === '24h'
+                            ? String(item.time || '')
+                            : String(item.date || '').slice(5);
+                        const hitW = count === 1 ? plotWidth : Math.max(stepX, 12);
+                        const hitX = count === 1 ? padLeft : Math.max(padLeft, x - hitW / 2);
                         return {
                             x: Number(x.toFixed(1)),
                             y: Number(y.toFixed(1)),
+                            hitX: Number(hitX.toFixed(1)),
+                            hitW: Number(Math.min(hitW, padLeft + plotWidth - hitX).toFixed(1)),
                             value: val,
                             label,
                             fullTime: item.full_time || item.date || item.time || '-'
@@ -3415,21 +3775,25 @@
                     });
 
                     const polyline = points.map((pt) => `${pt.x},${pt.y}`).join(' ');
+                    const linePath = buildSmoothSvgPath(points);
                     const baseY = padTop + plotHeight;
                     const areaPath = points.length > 1
-                        ? `M ${points[0].x} ${baseY} L ${points.map((pt) => `${pt.x} ${pt.y}`).join(' L ')} L ${points[points.length - 1].x} ${baseY} Z`
+                        ? `${linePath} L ${points[points.length - 1].x} ${baseY} L ${points[0].x} ${baseY} Z`
                         : '';
 
                     const xLabels = [];
                     if (points.length === 1) {
                         xLabels.push({ x: points[0].x, label: points[0].label, anchor: 'middle' });
                     } else {
-                        const mid = Math.floor((points.length - 1) / 2);
-                        xLabels.push({ x: points[0].x, label: points[0].label, anchor: 'start' });
-                        if (mid > 0 && mid < points.length - 1) {
-                            xLabels.push({ x: points[mid].x, label: points[mid].label, anchor: 'middle' });
+                        const maxLabels = Math.min(points.length, 6);
+                        const usedIndices = new Set();
+                        for (let i = 0; i < maxLabels; i++) {
+                            const idx = Math.round((i * (points.length - 1)) / (maxLabels - 1));
+                            if (usedIndices.has(idx)) continue;
+                            usedIndices.add(idx);
+                            const anchor = idx === 0 ? 'start' : (idx === points.length - 1 ? 'end' : 'middle');
+                            xLabels.push({ x: points[idx].x, label: points[idx].label, anchor });
                         }
-                        xLabels.push({ x: points[points.length - 1].x, label: points[points.length - 1].label, anchor: 'end' });
                     }
 
                     const activePoint = hoverIndex >= 0 && hoverIndex < points.length ? points[hoverIndex] : null;
@@ -3439,6 +3803,7 @@
                         xLabels,
                         points,
                         polyline,
+                        linePath,
                         areaPath,
                         maxValue: rawMax,
                         latestValue: values[values.length - 1],
@@ -3446,18 +3811,35 @@
                     };
                 };
 
-                const loadHeroHistory = async (accountId) => {
-                    if (!accountId || !isAdmin.value) {
-                        heroHistoryData.value = { history_24h: [], history_30d: [] };
+                const loadHeroHistory = async (groupKey = '') => {
+                    if (!isAdmin.value) {
+                        heroHistoryData.value = {
+                            history_24h: [],
+                            history_7d: [],
+                            history_30d: [],
+                            today_outbound: 0,
+                            today_has_data: false,
+                            yesterday_outbound: 0,
+                            yesterday_has_data: false
+                        };
                         return;
                     }
                     heroHistoryLoading.value = true;
                     try {
-                        const res = await fetch(`index.php?action=get_history&id=${encodeURIComponent(accountId)}`);
+                        const qs = groupKey ? `&groupKey=${encodeURIComponent(groupKey)}` : '';
+                        const res = await fetch(`index.php?action=get_history${qs}`);
                         if (!res.ok) return;
                         const payload = await res.json();
                         if (payload && payload.data) {
-                            heroHistoryData.value = payload.data;
+                            heroHistoryData.value = {
+                                history_24h: payload.data.history_24h || [],
+                                history_7d: payload.data.history_7d || [],
+                                history_30d: payload.data.history_30d || [],
+                                today_outbound: Number(payload.data.today_outbound || 0),
+                                today_has_data: Boolean(payload.data.today_has_data),
+                                yesterday_outbound: Number(payload.data.yesterday_outbound || 0),
+                                yesterday_has_data: Boolean(payload.data.yesterday_has_data)
+                            };
                         }
                     } catch (error) {
                         // Silently keep existing trend state if background fetch fails.
@@ -3469,7 +3851,9 @@
                 const heroHistoryChart = computed(() => {
                     const raw = heroHistoryRange.value === '30d'
                         ? (heroHistoryData.value.history_30d || [])
-                        : (heroHistoryData.value.history_24h || []);
+                        : heroHistoryRange.value === '7d'
+                            ? (heroHistoryData.value.history_7d || [])
+                            : (heroHistoryData.value.history_24h || []);
                     return buildHistoryChart(raw, heroHistoryRange.value, heroHistoryHoverIndex.value, 560, 148);
                 });
 
@@ -3479,7 +3863,7 @@
                     historyRange.value = '24h';
                     historyHoverIndex.value = -1;
                     historyError.value = '';
-                    historyData.value = { history_24h: [], history_30d: [] };
+                    historyData.value = { history_24h: [], history_7d: [], history_30d: [] };
                     historyLoading.value = true;
                     showHistoryModal.value = true;
                     try {
@@ -3489,7 +3873,11 @@
                             historyError.value = payload.error || '历史流量读取失败';
                             return;
                         }
-                        historyData.value = payload.data || { history_24h: [], history_30d: [] };
+                        historyData.value = {
+                            history_24h: payload.data?.history_24h || [],
+                            history_7d: payload.data?.history_7d || [],
+                            history_30d: payload.data?.history_30d || []
+                        };
                     } catch (error) {
                         historyError.value = '历史流量请求失败';
                     } finally {
@@ -3505,7 +3893,9 @@
                 const historyChart = computed(() => {
                     const raw = historyRange.value === '30d'
                         ? (historyData.value.history_30d || [])
-                        : (historyData.value.history_24h || []);
+                        : historyRange.value === '7d'
+                            ? (historyData.value.history_7d || [])
+                            : (historyData.value.history_24h || []);
                     return buildHistoryChart(raw, historyRange.value, historyHoverIndex.value, 640, 220);
                 });
 
@@ -3660,20 +4050,22 @@
                             statusInstances.value = [];
                         } else {
                             statusInstances.value = json.data || [];
+                            oldestSampleAt.value = Number(json.oldest_sample_at || 0);
                             statusSyncInterval.value = Number(json.sync_interval || statusSyncInterval.value || 600);
                             const now = Math.floor(Date.now() / 1000);
                             cronWarning.value = json.system_last_run ? (now - json.system_last_run) > 180 : statusInstances.value.length > 0;
                             if (statusInstances.value.length > 0) {
-                                const stillExists = statusInstances.value.some((item) => item.id === heroHistoryAccountId.value);
-                                if (!stillExists) {
-                                    const topTraffic = [...statusInstances.value].sort((a, b) => (Number(b.flow_used) || 0) - (Number(a.flow_used) || 0))[0];
-                                    heroHistoryAccountId.value = topTraffic?.id || statusInstances.value[0].id;
-                                } else {
-                                    void loadHeroHistory(heroHistoryAccountId.value);
-                                }
+                                void loadHeroHistory(heroPoolFilter.value);
                             } else {
-                                heroHistoryAccountId.value = 0;
-                                heroHistoryData.value = { history_24h: [], history_30d: [] };
+                                heroHistoryData.value = {
+                                    history_24h: [],
+                                    history_7d: [],
+                                    history_30d: [],
+                                    today_outbound: 0,
+                                    today_has_data: false,
+                                    yesterday_outbound: 0,
+                                    yesterday_has_data: false
+                                };
                             }
                             if (restartPolling) {
                                 startStatusPolling();
@@ -5720,9 +6112,9 @@
                         void fetchApiKeys();
                     }
                 });
-                watch(heroHistoryAccountId, (nextId) => {
+                watch(heroPoolFilter, (nextGroupKey) => {
                     heroHistoryHoverIndex.value = -1;
-                    void loadHeroHistory(nextId);
+                    void loadHeroHistory(nextGroupKey);
                 });
                 watch([currentMenu, instanceViewMode, currentSettingsTab, currentNotifyTab, currentLogTab], persistNavigationState);
 
@@ -5786,6 +6178,9 @@
                 const handleGlobalKeydown = (event) => {
                     if (event.key === 'Escape') {
                         if (showHistoryModal.value) { closeTrafficHistory(); return; }
+                        if (showEipSwapModal.value) { closeEipSwapModal(); return; }
+                        if (showWindowModal.value) { closeWindowModal(); return; }
+                        if (showInstanceDetailModal.value) { closeInstanceDetail(); return; }
                         if (showBillingDetailsModal.value) { closeBillingDetails(); return; }
                         if (showAccountTestModal.value) { closeAccountTestModal(); return; }
                         if (showAccountModal.value) { closeAccountModal(); return; }
@@ -5862,11 +6257,19 @@
                     instanceOverview,
                     heroPoolFilter,
                     heroSummary,
-                    heroHistoryAccountId,
+                    heroForecastAlerts,
+                    heroHistoryData,
                     heroHistoryRange,
                     heroHistoryLoading,
                     heroHistoryHoverIndex,
                     heroHistoryChart,
+                    yesterdayCompareText,
+                    oldestSampleText,
+                    formatSampleTime,
+                    showInstanceDetailModal,
+                    detailInstance,
+                    openInstanceDetail,
+                    closeInstanceDetail,
                     showHistoryModal,
                     historyLoading,
                     historyError,

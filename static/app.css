@@ -4234,8 +4234,20 @@ input[type="number"]::-webkit-inner-spin-button {
 
 .history-grid-line {
     stroke: var(--line);
+    stroke-dasharray: 3 4;
+    stroke-width: 1;
+}
+
+.history-crosshair {
+    stroke: color-mix(in srgb, var(--accent) 45%, var(--line));
     stroke-dasharray: 3 3;
     stroke-width: 1;
+    pointer-events: none;
+}
+
+.history-hit {
+    fill: transparent;
+    cursor: pointer;
 }
 
 .history-axis-label {
@@ -4716,6 +4728,28 @@ input[type="number"]::-webkit-inner-spin-button {
     font-variant-numeric: tabular-nums;
 }
 
+.hero-forecast-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--warning-text) 32%, var(--line));
+    background: color-mix(in srgb, var(--warning-text) 10%, var(--panel));
+    color: var(--warning-text);
+    font-size: 0.82rem;
+    line-height: 1.45;
+    animation: panel-fade-up .28s ease both;
+}
+
+.hero-forecast-banner__text {
+    min-width: 0;
+}
+
+.hero-forecast-banner strong {
+    font-weight: 700;
+}
+
 .instances-bento {
     border-radius: 16px;
     padding: 18px 20px;
@@ -4734,6 +4768,15 @@ input[type="number"]::-webkit-inner-spin-button {
     display: flex;
     align-items: center;
     gap: 10px;
+    flex-wrap: wrap;
+}
+
+.instances-sample-time {
+    font-size: 0.74rem;
+    font-weight: 500;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 .instances-header__controls {
@@ -4777,7 +4820,7 @@ input[type="number"]::-webkit-inner-spin-button {
 
 .inst-table {
     width: 100%;
-    min-width: 960px;
+    min-width: 1020px;
     border-collapse: collapse;
     font-size: 0.84rem;
 }
@@ -4879,6 +4922,43 @@ input[type="number"]::-webkit-inner-spin-button {
     font-weight: 600;
     color: var(--text);
     font-variant-numeric: tabular-nums;
+}
+
+.inst-scope-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--control-bg);
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.inst-progress-track {
+    position: relative;
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--panel-strong);
+    overflow: visible;
+}
+
+.inst-progress-track .progress-fill {
+    height: 100%;
+    border-radius: 999px;
+}
+
+.inst-progress-threshold {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 1.5px;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--text) 40%, transparent);
+    pointer-events: none;
 }
 
 .inst-row-actions {
@@ -5170,4 +5250,101 @@ input[type="number"]::-webkit-inner-spin-button {
     border-radius: 12px;
     border: 1px solid var(--line);
     background: var(--control-bg);
+}
+
+.inst-detail-modal {
+    max-width: 720px;
+    width: min(720px, calc(100vw - 24px));
+}
+
+.inst-detail-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+}
+
+.inst-detail-card {
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--input-bg);
+}
+
+.inst-detail-kv {
+    display: grid;
+    gap: 10px;
+    margin-top: 10px;
+}
+
+.inst-detail-kv > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 0.82rem;
+}
+
+.inst-detail-kv > div > span {
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.inst-detail-kv > div > strong {
+    color: var(--text);
+    font-weight: 600;
+    text-align: right;
+    min-width: 0;
+}
+
+.inst-detail-callout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    font-size: 0.78rem;
+}
+
+.inst-detail-callout--danger {
+    border: 1px solid color-mix(in srgb, var(--danger-text) 30%, var(--line));
+    background: color-mix(in srgb, var(--danger-text) 8%, transparent);
+    color: var(--danger-text);
+}
+
+.inst-detail-callout--warn {
+    border: 1px solid color-mix(in srgb, var(--warning-text) 32%, var(--line));
+    background: color-mix(in srgb, var(--warning-text) 9%, transparent);
+    color: var(--warning-text);
+}
+
+.inst-detail-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+}
+
+.inst-detail-danger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px dashed color-mix(in srgb, var(--danger-text) 30%, var(--line));
+    background: color-mix(in srgb, var(--danger-text) 5%, transparent);
+}
+
+@media (max-width: 640px) {
+    .inst-detail-grid {
+        grid-template-columns: 1fr;
+    }
 }

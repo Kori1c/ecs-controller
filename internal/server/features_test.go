@@ -8,6 +8,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Kori1c/ecs-controller/internal/app"
 	"github.com/Kori1c/ecs-controller/internal/cloud"
@@ -281,5 +282,104 @@ func TestRunWindowAndDNSBindingsAndTrafficWarningsValidation(t *testing.T) {
 	})
 	if code != 200 || bindRes["success"] != true {
 		t.Fatalf("save_dns_binding code=%d res=%#v", code, bindRes)
+	}
+}
+
+func TestStatusFreshnessAndPoolHistoryEndpoint(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now()
+	oldest := now.Add(-15 * time.Minute).Unix()
+	newer := now.Add(-2 * time.Minute).Unix()
+
+	_ = st.UpsertAccount(app.Account{
+		AccessKeyID:    "ak-1",
+		RegionID:       "cn-hongkong",
+		GroupKey:       "pool-a",
+		InstanceID:     "i-pa1",
+		InstanceStatus: "Stopped",
+		StoppedMode:    "StopCharging",
+		UpdatedAt:      oldest,
+		MaxTraffic:     200,
+		TrafficUsed:    80,
+	})
+	_ = st.UpsertAccount(app.Account{
+		AccessKeyID:    "ak-2",
+		RegionID:       "ap-southeast-1",
+		GroupKey:       "pool-b",
+		InstanceID:     "i-pb1",
+		InstanceStatus: "Running",
+		UpdatedAt:      newer,
+		MaxTraffic:     200,
+		TrafficUsed:    40,
+	})
+	_ = st.AddTrafficHistory(1, 70, now.AddDate(0, 0, -1))
+	_ = st.AddTrafficHistory(1, 80, now)
+	_ = st.AddTrafficHistory(2, 35, now.AddDate(0, 0, -1))
+	_ = st.AddTrafficHistory(2, 40, now)
+
+	hs, hc, _ := loginTestServer(t, st, nil)
+	defer hs.Close()
+
+	resp, err := hc.Get(hs.URL + "/index.php?action=get_status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var statusBody map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&statusBody); err != nil {
+		t.Fatal(err)
+	}
+	if int64(statusBody["oldest_sample_at"].(float64)) != oldest {
+		t.Fatalf("expected oldest_sample_at=%d, got %v", oldest, statusBody["oldest_sample_at"])
+	}
+	rows := statusBody["data"].([]any)
+	var first map[string]any
+	for _, raw := range rows {
+		m := raw.(map[string]any)
+		if m["instanceId"] == "i-pa1" {
+			first = m
+			break
+		}
+	}
+	if first == nil || first["stoppedMode"] != "StopCharging" || int64(first["updatedAt"].(float64)) != oldest {
+		t.Fatalf("expected i-pa1 stoppedMode=StopCharging and updatedAt=%d, got %#v", oldest, first)
+	}
+
+	// Aggregated history across all pools.
+	hResp, err := hc.Get(hs.URL + "/index.php?action=get_history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hResp.Body.Close()
+	var hBody map[string]any
+	if err := json.NewDecoder(hResp.Body).Decode(&hBody); err != nil {
+		t.Fatal(err)
+	}
+	hData := hBody["data"].(map[string]any)
+	if hData["today_has_data"] != true || hData["today_outbound"].(float64) != 15 {
+		t.Fatalf("expected aggregated today_outbound=15, got %#v", hData)
+	}
+	if len(hData["history_7d"].([]any)) != 2 {
+		t.Fatalf("expected 2 points in history_7d, got %#v", hData["history_7d"])
+	}
+
+	// Filtered history for pool-a only.
+	pResp, err := hc.Get(hs.URL + "/index.php?action=get_history&groupKey=pool-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pResp.Body.Close()
+	var pBody map[string]any
+	if err := json.NewDecoder(pResp.Body).Decode(&pBody); err != nil {
+		t.Fatal(err)
+	}
+	pData := pBody["data"].(map[string]any)
+	if pData["today_outbound"].(float64) != 10 {
+		t.Fatalf("expected pool-a today_outbound=10, got %#v", pData)
 	}
 }
