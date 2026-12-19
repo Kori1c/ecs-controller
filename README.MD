@@ -79,6 +79,7 @@
 | **抢占式（Spot）创建与重建** | 向导创建按量/抢占式实例（`NoSpot` / `SpotAsPriceGo` / `SpotWithPriceLimit`），支持保存为重建模板；监测到阿里云回收时自动按模板重建、复用原 EIP 并迁移域名与保活绑定。 |
 | **费用中心（BSS）与预算风控** | 支持中国站（CNY）与国际站（USD）余额查询、月度消费、近 7/14/30 天账单明细、同主账号多密钥自动去重、余额低告警、月度预算上限与按天线性外推保护。 |
 | **通知中心、Open API & 备份** | 支持 **SMTP 邮件**、**Telegram 双向控机 Bot**、**独立 Bark 推送通道**（支持自建服务、分组、铃声、HTTP Basic Auth）与 **企业微信 / 钉钉 / 飞书 / Server酱 Webhook**；内置分级 API Key（含 iOS Scriptable 小组件 `/api/v1/widget/summary`）与 Argon2id 跨机自动重加密备份（`.ecsbkp`）。 |
+| **双风格界面（经典暖系 & Shadcn UI）** | 保留经典小埋暖昼/夜空主题的同时新增 **Shadcn UI（Neutral / Zinc）** 中性极简设计语言（浅色 / 深色 / 跟随系统），支持顶栏与设置页无刷新一键切换，内置 Lucide 线性图标、双环焦点态、Neutral/Zinc ECharts 趋势图配色与无元数据压缩 WebP 视觉资产（总计 < 7 KB）。 |
 
 ---
 

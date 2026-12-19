@@ -7,6 +7,7 @@
   <link rel="icon" type="image/webp" href="static/img/umaru-avatar.webp">
   <link rel="stylesheet" href="static/css/app.css?v=__ASSET_VERSION__-cost5">
   <link rel="stylesheet" href="static/css/layout.css?v=__ASSET_VERSION__">
+  <link rel="stylesheet" href="static/css/themes.css?v=__ASSET_VERSION__-shadcn1">
 </head>
 <body>
 <div id="app" v-cloak :class="{'no-motion':!allowMotion}">
@@ -23,7 +24,7 @@
   <div v-if="booting" class="auth-stage">
     <div class="bento-card" style="padding:36px 44px;text-align:center">
       <div class="brand-orb" style="width:58px;height:58px;margin:0 auto 14px">
-        <img :src="logo(logoChoice)" alt="小埋">
+        <img :src="displayedLogo" alt="">
       </div>
       <div class="fw-700" style="font-size:15px">正在加载控制台…</div>
     </div>
@@ -79,11 +80,18 @@
               使用 Passkey 生物识别登录
             </button>
           </div>
-          <div class="row-between" style="margin-top:22px;padding-top:16px;border-top:1px solid var(--border)">
-            <span class="text-xs text-muted">外观主题</span>
-            <button class="btn btn-xs" @click="cycleTheme"><sticker :name="themeMode==='system'?'system':isDark?'moon':'sun'"></sticker>
-              {{ themeMode === 'dark' ? '深色' : themeMode === 'light' ? '浅色' : '跟随系统' }}
-            </button>
+          <div class="stack" style="gap:10px;margin-top:22px;padding-top:16px;border-top:1px solid var(--border)">
+            <div class="row-between">
+              <span class="text-xs text-muted">外观与界面风格</span>
+              <button type="button" class="btn btn-xs" @click="cycleTheme($event)"><sticker :name="themeMode==='system'?'system':isDark?'moon':'sun'"></sticker>
+                {{ themeMode === 'dark' ? '深色' : themeMode === 'light' ? '浅色' : '跟随系统' }}
+              </button>
+            </div>
+            <div class="login-style-grid" role="group" aria-label="选择界面风格">
+              <button v-for="t in themeList" :key="'login-'+t.id" type="button" class="login-style-btn" :class="{ active: uiStyle === t.id }" :aria-pressed="uiStyle === t.id" @click="setUiStyle(t.id, $event)">
+                <i :style="{ background: t.swatches[2] }"></i>{{ t.name }}
+              </button>
+            </div>
           </div>
         </template>
       </div>
@@ -96,7 +104,7 @@
         <button class="identity" @click="activeTab='dashboard'"><img :src="displayedLogo" alt=""><span>{{showBrand}}</span></button>
         <nav class="primary" aria-label="主导航">
           <button v-for="item in nav" :key="item.id" :aria-current="item.id===activeTab?'page':null" @click="activeTab=item.id">
-            <span class="sticker nav-art" aria-hidden="true"><img :src="'static/img/nav/'+item.id+'.svg'" alt="" draggable="false"></span>{{item.label}}<i class="unsaved" v-if="item.id==='settings' && settingsDirty"></i>
+            <span class="sticker nav-art" aria-hidden="true"><img v-if="uiStyle==='classic'" :src="'static/img/nav/'+item.id+'.svg'" alt="" draggable="false"><theme-nav-icon v-else :name="item.id" :theme="uiStyle"></theme-nav-icon></span>{{item.label}}<i class="unsaved" v-if="item.id==='settings' && settingsDirty"></i>
           </button>
         </nav>
         <div class="tools">
@@ -105,7 +113,43 @@
           </button>
           <button v-if="activeTab==='dashboard' && instances.length" class="tool safe-export" aria-label="导出脱敏图片" title="导出脱敏图片" @click="savePNG(false)"><sticker name="download"></sticker></button>
           <button class="tool" @click="openPalette" aria-label="快捷搜索" :title="'快捷搜索 '+shortcutKey"><sticker name="search"></sticker></button>
-          <button class="tool theme-control" aria-label="切换主题" :title="'主题 · '+themeText" @click="cycleTheme"><sticker :name="themeMode==='system'?'system':isDark?'moon':'sun'"></sticker></button>
+          <div class="style-switcher-wrap" data-share-safe>
+            <button type="button" class="tool style-trigger" data-share-safe aria-label="切换界面风格" aria-haspopup="dialog" :aria-expanded="styleMenuOpen" :title="'界面风格 · ' + currentThemeMeta.name" @click.stop="styleMenuOpen = !styleMenuOpen">
+              <span class="style-trigger-dots" aria-hidden="true">
+                <i v-for="(sw, si) in currentThemeMeta.swatches" :key="si" :style="{ background: sw }"></i>
+              </span>
+              <span class="style-trigger-label">{{ currentThemeMeta.short }}</span>
+              <svg class="style-trigger-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+            </button>
+            <div v-if="styleMenuOpen" class="style-popover" role="dialog" aria-label="选择界面风格" data-share-safe @click.stop>
+              <div class="style-popover-head">
+                <span>界面风格</span>
+                <span>{{ currentThemeMeta.name }}</span>
+              </div>
+              <div class="style-popover-list">
+                <button v-for="t in themeList" :key="'top-'+t.id" type="button" class="style-option" :class="{ active: uiStyle === t.id }" :aria-pressed="uiStyle === t.id" data-share-safe @click="setUiStyle(t.id, $event)">
+                  <img class="style-option-thumb" :src="t.logo" alt="" draggable="false">
+                  <span class="style-option-meta">
+                    <span class="style-option-title">
+                      <span>{{ t.name }}</span>
+                      <span class="style-swatches" aria-hidden="true">
+                        <i v-for="(sw, si) in t.swatches" :key="si" :style="{ background: sw }"></i>
+                      </span>
+                    </span>
+                    <span class="style-option-desc">{{ t.desc }}</span>
+                  </span>
+                </button>
+              </div>
+              <div class="style-popover-foot">
+                <div class="seg-group">
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'light' }" data-share-safe @click="setTheme('light', $event)"><sticker name="sun"></sticker>浅色</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'dark' }" data-share-safe @click="setTheme('dark', $event)"><sticker name="moon"></sticker>深色</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system', $event)"><sticker name="system"></sticker>系统</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <button class="tool theme-control" aria-label="切换主题" :title="'主题 · '+themeText" @click="cycleTheme($event)"><sticker :name="themeMode==='system'?'system':isDark?'moon':'sun'"></sticker></button>
           <button class="tool" aria-label="退出登录" title="退出登录" data-share-safe @click="doLogout"><sticker name="logout"></sticker></button>
         </div>
       </div>
@@ -1074,6 +1118,37 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
         </div>
 
         <div v-if="settingsSubTab === 'brand'" class="bento-grid-12 bento-enter">
+          <div class="bento-card span-12">
+            <div class="card-head bordered">
+              <div>
+                <h2 class="card-title"><sticker name="palette"></sticker>界面风格</h2>
+                <p class="card-sub">保留经典小埋暖系设计，同时提供全新 Shadcn UI（Neutral / Zinc）极简中性设计语言与 Lucide 线性图标，点击无刷新切换</p>
+              </div>
+              <span class="tag tag-signal">{{ currentThemeMeta.name }} · {{ themeText }}</span>
+            </div>
+            <div class="card-body">
+              <div class="theme-studio-grid" role="group" aria-label="选择界面风格">
+                <button v-for="t in themeList" :key="'studio-'+t.id" type="button" class="theme-studio-card" :class="{ active: uiStyle === t.id }" :aria-pressed="uiStyle === t.id" data-share-safe @click="setUiStyle(t.id, $event)">
+                  <div class="theme-studio-banner">
+                    <img class="studio-hero" :src="t.hero" alt="" draggable="false">
+                    <img class="studio-logo" :src="t.logo" alt="" draggable="false">
+                  </div>
+                  <div class="theme-studio-top">
+                    <strong>{{ t.name }}</strong>
+                    <span class="style-swatches" aria-hidden="true">
+                      <i v-for="(sw, si) in t.swatches" :key="si" :style="{ background: sw }"></i>
+                    </span>
+                  </div>
+                  <div class="row-between">
+                    <span class="style-option-badge">{{ t.tag }}</span>
+                    <span v-if="uiStyle === t.id" class="tag tag-live" style="padding:1px 7px;font-size:11px">当前使用</span>
+                  </div>
+                  <div class="theme-studio-desc">{{ t.desc }}</div>
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div class="bento-card span-5">
             <div class="card-head bordered"><div><h2 class="card-title">外观与品牌定制</h2><p class="card-sub">自定义名称、徽标与明暗主题</p></div></div>
             <div class="card-body stack">
@@ -1081,12 +1156,12 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
               <div class="field">
                 <label class="field-label">主题模式</label>
                 <div class="seg-group">
-                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'dark' }" data-share-safe @click="setTheme('dark')"><sticker name="moon"></sticker>深色</button>
-                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'light' }" data-share-safe @click="setTheme('light')"><sticker name="sun"></sticker>浅色</button>
-                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system')"><sticker name="system"></sticker>跟随系统</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'dark' }" data-share-safe @click="setTheme('dark', $event)"><sticker name="moon"></sticker>深色</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'light' }" data-share-safe @click="setTheme('light', $event)"><sticker name="sun"></sticker>浅色</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system', $event)"><sticker name="system"></sticker>跟随系统</button>
                 </div>
               </div>
-              <div class="field"><div class="field-label">小埋头像 <small>仅在此浏览器生效</small></div>
+              <div v-if="uiStyle === 'classic'" class="field"><div class="field-label">小埋头像 <small>仅在此浏览器生效</small></div>
                 <div class="logo-options" role="group" aria-label="小埋头像">
                   <button v-for="l in logos" :key="l.id" type="button" :aria-pressed="!gifSelected && logoChoice===l.id" @click="selectPortrait(l.id)">
                     <img :src="logo(l.id)" alt="">{{l.label}}
@@ -1255,7 +1330,7 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
 
     <nav class="mobile-dock" aria-label="移动导航">
       <button v-for="item in nav" :aria-current="item.id===activeTab?'page':null" @click="activeTab=item.id">
-        <span class="sticker nav-art" aria-hidden="true"><img :src="'static/img/nav/'+item.id+'.svg'" alt="" draggable="false"></span>{{item.id==='accounts'?'账号':item.id==='rotation'?'编排':item.label}}
+        <span class="sticker nav-art" aria-hidden="true"><img v-if="uiStyle==='classic'" :src="'static/img/nav/'+item.id+'.svg'" alt="" draggable="false"><theme-nav-icon v-else :name="item.id" :theme="uiStyle"></theme-nav-icon></span>{{item.id==='accounts'?'账号':item.id==='rotation'?'编排':item.label}}
       </button>
     </nav>
   </div>
@@ -2109,10 +2184,11 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
 <script src="static/log-view.js?v=__ASSET_VERSION__"></script>
 <script src="static/log-motion.js?v=__ASSET_VERSION__"></script>
 <script src="static/js/api.js?v=__ASSET_VERSION__"></script>
-<script src="static/js/charts.js?v=__ASSET_VERSION__-cost5"></script>
+<script src="static/js/charts.js?v=__ASSET_VERSION__-shadcn1"></script>
 <script src="static/js/dashboard.js?v=__ASSET_VERSION__-cost5"></script>
 <script src="static/js/insights.js?v=__ASSET_VERSION__-insights1"></script>
-<script src="static/js/stickers.js?v=__ASSET_VERSION__-cost5"></script>
-<script src="static/js/app.js?v=__ASSET_VERSION__-cost5"></script>
+<script src="static/js/themes.js?v=__ASSET_VERSION__-shadcn1"></script>
+<script src="static/js/stickers.js?v=__ASSET_VERSION__-shadcn1"></script>
+<script src="static/js/app.js?v=__ASSET_VERSION__-shadcn1"></script>
 </body>
 </html>
