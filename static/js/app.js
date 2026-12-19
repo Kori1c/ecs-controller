@@ -774,23 +774,28 @@
         }
       };
 
-      const checkForUpdates = async () => {
+      const checkForUpdates = async (options) => {
+        const silent = options?.silent === true;
         checkingUpdate.value = true;
         try {
           const data = await API.getJSON('check_update');
           Object.assign(updateInfo, { latest: null, message: '', ...data });
           await fetchUpdateStatus();
-          if (data.configured === false) {
-            notifyToast(data.message || '当前部署未启用在线更新服务，请使用 install.sh 或 docker compose 升级', 'info');
-          } else if (data.source_update_available && !data.image_available) {
-            notifyToast(data.message || '新版本预构建镜像仍在发布中，请稍后重试', 'info');
-          } else if (!data.update_available) {
-            notifyToast('当前已是最新版本', 'success');
-          } else {
-            notifyToast(`发现新版本 ${data.latest?.version || ''}`, 'info');
+          if (!silent) {
+            if (data.configured === false) {
+              notifyToast(data.message || '当前部署未启用在线更新服务，请使用 install.sh 或 docker compose 升级', 'info');
+            } else if (data.source_update_available && !data.image_available) {
+              notifyToast(data.message || '新版本预构建镜像仍在发布中，请稍后重试', 'info');
+            } else if (!data.update_available) {
+              notifyToast('当前已是最新版本', 'success');
+            } else {
+              notifyToast(`发现新版本 ${data.latest?.version || ''}`, 'info');
+            }
           }
         } catch (e) {
-          notifyToast(e.message || '检查更新失败', 'error');
+          if (!silent) {
+            notifyToast(e.message || '检查更新失败', 'error');
+          }
         } finally {
           checkingUpdate.value = false;
         }
@@ -2656,7 +2661,7 @@
           if (settingsSubTab.value === 'apikeys') await fetchAPIKeys();
           if (settingsSubTab.value === 'security') await fetchSessions();
         } else if (tab === 'about') {
-          await Promise.allSettled([fetchVersionInfo(), fetchUpdateStatus()]);
+          await Promise.allSettled([fetchVersionInfo(), fetchUpdateStatus(), checkForUpdates({ silent: true })]);
         }
       });
 

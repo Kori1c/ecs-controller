@@ -1219,7 +1219,7 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
           </div>
           <div class="card-body stack">
             <div class="form-grid-3">
-              <div class="sub-glass"><div class="text-xs text-muted">当前版本</div><div class="fw-700 mono" style="font-size:18px;margin-top:4px">{{ updateInfo.current_version || versionInfo.version }}</div></div>
+              <div class="sub-glass"><div class="text-xs text-muted">当前版本</div><div class="fw-700 mono" style="font-size:18px;margin-top:4px">{{ ((v) => v.startsWith('sha-') ? v.slice(0, 12) : v)(updateInfo.current_version || versionInfo.version || 'dev') }}</div></div>
               <div class="sub-glass"><div class="text-xs text-muted">构建提交</div><div class="fw-700 mono" style="font-size:18px;margin-top:4px">{{ (versionInfo.commit || '').slice(0, 10) }}</div></div>
               <div class="sub-glass"><div class="text-xs text-muted">构建时间</div><div class="fw-700 mono" style="font-size:15px;margin-top:4px">{{ versionInfo.build_date || '--' }}</div></div>
             </div>
