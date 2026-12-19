@@ -1,0 +1,338 @@
+/* Classic Cyan-Slate engineering theme (restored from pre-PR#16 static/app.css palette).
+ * Activated when <html data-style="classic"> is selected in Settings -> Appearance.
+ * Leaves the default warm-apricot Umaru theme completely untouched. */
+
+:root[data-style="classic"] {
+  --bg: #f5f7fa;
+  --panel: #ffffff;
+  --stripe: #f8fafc;
+  --sub: #f1f5f9;
+  --border: #e2e8f0;
+  --rule: #e2e8f0;
+  --ink: #0f172a;
+  --ink-muted: #64748b;
+  --accent: #0d7490;
+  --accent-strong: #095c73;
+  --tint: #e6f4f8;
+  --live: #087d6f;
+  --live-bg: #eafaf6;
+  --danger: #b23a50;
+  --danger-bg: #fff2f4;
+  --warn: #9a661f;
+  --warn-bg: #fff8ec;
+  --button: #0d7490;
+  --button-edge: #095c73;
+  --button-ink: #ffffff;
+  --sky: #0284c7;
+  --sky-wash: #e0f2fe;
+  --dusk: #475569;
+  --dusk-wash: #f1f5f9;
+  --pearl: #f8fafc;
+  --bill-bg: #f8fafc;
+  --bill-border: #e2e8f0;
+  --bill-ink: #0f172a;
+  --room-base: #ffffff;
+  --room-text: #0f172a;
+  --room-muted: #64748b;
+  --room-track: #e2e8f0;
+  --room-selector: #f1f5f9;
+  --pixel: #475569;
+  --pixel-bg: #f1f5f9;
+  --focus: #0d7490;
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -16px rgba(15, 23, 42, 0.14);
+}
+
+:root[data-style="classic"][data-theme="dark"] {
+  --bg: #090d12;
+  --panel: #11161d;
+  --stripe: #131a23;
+  --sub: #171e28;
+  --border: #232c38;
+  --rule: #232c38;
+  --ink: #eef2f6;
+  --ink-muted: #8b98a9;
+  --accent: #38bdf8;
+  --accent-strong: #0ea5e9;
+  --tint: rgba(56, 189, 248, 0.13);
+  --live: #6ee7b7;
+  --live-bg: rgba(52, 211, 153, 0.12);
+  --danger: #fca5a5;
+  --danger-bg: rgba(248, 113, 113, 0.12);
+  --warn: #fcd34d;
+  --warn-bg: rgba(251, 191, 36, 0.12);
+  --button: #0ea5e9;
+  --button-edge: #0284c7;
+  --button-ink: #041522;
+  --sky: #38bdf8;
+  --sky-wash: rgba(56, 189, 248, 0.12);
+  --dusk: #94a3b8;
+  --dusk-wash: rgba(148, 163, 184, 0.12);
+  --pearl: #141b24;
+  --bill-bg: #0d1219;
+  --bill-border: #232c38;
+  --bill-ink: #eef2f6;
+  --room-base: #11161d;
+  --room-text: #eef2f6;
+  --room-muted: #8b98a9;
+  --room-track: #232c38;
+  --room-selector: #0d1219;
+  --pixel: #cbd5e1;
+  --pixel-bg: #1c2531;
+  --focus: #38bdf8;
+  --shadow: none;
+}
+
+/* Crisp engineering typography & flat background */
+[data-style="classic"] body,
+[data-style="classic"] button,
+[data-style="classic"] input,
+[data-style="classic"] textarea,
+[data-style="classic"] select {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+[data-style="classic"] .app-root {
+  background: var(--bg);
+}
+
+/* Remove all character illustrations & pastel washes */
+[data-style="classic"] .monthly::before,
+[data-style="classic"] .welcome::before,
+[data-style="classic"] .auth-stage::before,
+[data-style="classic"] .summary-pair .snapshot .cost-pair::after {
+  display: none !important;
+  content: none !important;
+}
+
+[data-style="classic"] .auth-stage {
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 20% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 45%), var(--bg);
+}
+
+[data-style="classic"] .auth-showcase {
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  background: var(--panel);
+}
+
+/* Top navigation */
+[data-style="classic"] .topbar {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  box-shadow: none;
+}
+
+[data-style="classic"] .identity img,
+[data-style="classic"] .login-logo img {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+
+[data-style="classic"] .primary button {
+  border-radius: 10px;
+}
+
+[data-style="classic"] .primary [aria-current],
+[data-style="classic"] .mobile-dock [aria-current] {
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+}
+
+[data-style="classic"] .primary button:hover .nav-art img,
+[data-style="classic"] .mobile-dock button:active .nav-art img {
+  transform: none;
+}
+
+[data-style="classic"] .sticker.nav-art {
+  display: none !important;
+}
+
+/* Mask switch pill */
+[data-style="classic"] .tools .mask-switch,
+[data-style="classic"] .drawer-head .mask-switch,
+[data-style="classic"] .bill-sheet .mask-switch {
+  border-radius: 999px;
+  background: var(--sub);
+  border: 1px solid var(--border);
+}
+
+[data-style="classic"] .mask-switch[aria-pressed="true"]:is(.tools *, .bill-sheet *, .drawer-head *) {
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+  box-shadow: none;
+}
+
+/* Hide portrait stickers, render crisp vector marks on icon controls */
+[data-style="classic"] .umaru-sticker img {
+  display: none !important;
+}
+
+[data-style="classic"] .sticker.umaru-sticker {
+  width: 16px;
+  height: 16px;
+}
+
+[data-style="classic"] .sticker.umaru-sticker:not(:has(svg.sticker-mark)):not(.sticker-search):not(.sticker-privacy):not(.sticker-reveal) {
+  display: none !important;
+}
+
+[data-style="classic"] .umaru-sticker svg.sticker-mark {
+  position: static;
+  width: 15px;
+  height: 15px;
+  background: transparent !important;
+  color: currentColor !important;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 0;
+  stroke-width: 1.9;
+}
+
+[data-style="classic"] .sticker-search::before,
+[data-style="classic"] .sticker-privacy::before,
+[data-style="classic"] .sticker-reveal::before {
+  content: "";
+  display: block;
+  width: 15px;
+  height: 15px;
+  background-color: currentColor;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+
+[data-style="classic"] .sticker-search::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+}
+
+[data-style="classic"] .sticker-privacy::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+}
+
+[data-style="classic"] .sticker-reveal::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94'/%3E%3Cpath d='M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19'/%3E%3Cpath d='m1 1 22 22'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94'/%3E%3Cpath d='M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19'/%3E%3Cpath d='m1 1 22 22'/%3E%3C/svg%3E");
+}
+
+/* Sharp classic buttons */
+[data-style="classic"] .btn.btn-primary,
+[data-style="classic"] .btn.btn-primary:hover:not(:disabled) {
+  background: var(--button);
+  border-color: var(--button-edge);
+  color: var(--button-ink);
+  box-shadow: none;
+}
+
+[data-style="classic"] .btn.btn-primary:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
+
+/* Bento cards & Hero summary layout */
+[data-style="classic"] .bento-card,
+[data-style="classic"] .modal-box,
+[data-style="classic"] .palette-box {
+  border-radius: 14px;
+}
+
+[data-style="classic"] .summary-pair {
+  border-radius: 16px;
+}
+
+[data-style="classic"] .summary-pair .trend {
+  background: var(--panel);
+}
+
+[data-style="classic"] .summary-pair .monthly {
+  border-radius: 0;
+  border-right: 1px solid var(--border);
+}
+
+[data-style="classic"] .monthly > div {
+  width: 100%;
+  max-width: none;
+}
+
+[data-style="classic"] .monthly .glow-meter-fill:not(.danger, .warn),
+[data-style="classic"] .overview .fleet-row .pool-cell .glow-meter-fill:not(.danger, .warn),
+[data-style="classic"] .book-usage .glow-meter-fill:not(.danger, .warn) {
+  background: var(--accent);
+}
+
+[data-style="classic"] .monthly .glow-meter {
+  box-shadow: none;
+}
+
+[data-style="classic"] .snapshot {
+  border-radius: 0;
+  border-top: 1px solid var(--border);
+}
+
+[data-style="classic"] .snapshot .cost-pair {
+  border-radius: 12px;
+  background: var(--bill-bg);
+  border: 1px solid var(--bill-border);
+}
+
+[data-style="classic"] .summary-pair .snapshot .cost-pair .bill-average {
+  padding-right: clamp(12px, 1.4vw, 24px);
+}
+
+@media (min-width: 1051px) {
+  [data-style="classic"] .summary-pair .snapshot > div {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  [data-style="classic"] .summary-pair .snapshot > div small {
+    display: block;
+  }
+
+  [data-style="classic"] .summary-pair .snapshot {
+    padding: 12px 16px;
+  }
+}
+
+/* Neutral ordinal chips */
+[data-style="classic"] :is(.book-row, .fleet-row):nth-child(n) .ordinal {
+  background: var(--sub);
+  color: var(--ink-muted);
+  border-radius: 6px;
+}
+
+/* Account ribbon without pastel wash */
+[data-style="classic"] .account-ribbon {
+  background: var(--panel);
+}
+
+/* Settings pill highlight */
+[data-style="classic"] .settings-pill.active {
+  background: var(--panel);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+[data-style="classic"] .book-row:last-child {
+  border-radius: 0 0 14px 14px;
+}
+
+[data-style="classic"] .fleet-row:not(.fleet-head):hover,
+[data-style="classic"] .book-row:not(.book-header):hover {
+  background: var(--sub);
+}
+
+@media (max-width: 1050px) {
+  [data-style="classic"] .summary-pair .monthly {
+    border-right: 0;
+  }
+}

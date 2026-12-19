@@ -7,6 +7,7 @@
   <link rel="icon" type="image/webp" href="static/img/umaru-avatar.webp">
   <link rel="stylesheet" href="static/css/app.css?v=__ASSET_VERSION__-cost5">
   <link rel="stylesheet" href="static/css/layout.css?v=__ASSET_VERSION__">
+  <link rel="stylesheet" href="static/css/classic.css?v=__ASSET_VERSION__">
 </head>
 <body>
 <div id="app" v-cloak :class="{'no-motion':!allowMotion}">
@@ -1085,6 +1086,14 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
                   <button type="button" class="seg-btn" :class="{ active: themeMode === 'light' }" data-share-safe @click="setTheme('light')"><sticker name="sun"></sticker>浅色</button>
                   <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system')"><sticker name="system"></sticker>跟随系统</button>
                 </div>
+              </div>
+              <div class="field">
+                <label class="field-label">界面风格 <small>仅在此浏览器生效</small></label>
+                <div class="seg-group" role="group" aria-label="界面风格">
+                  <button type="button" class="seg-btn" :class="{ active: stylePreset === 'default' }" data-share-safe @click="setStyle('default')">暖杏小埋</button>
+                  <button type="button" class="seg-btn" :class="{ active: stylePreset === 'classic' }" data-share-safe @click="setStyle('classic')">经典青蓝</button>
+                </div>
+                <small>「经典青蓝」恢复原版简洁深浅工程风（不含插画与贴纸）。</small>
               </div>
               <div class="field"><div class="field-label">小埋头像 <small>仅在此浏览器生效</small></div>
                 <div class="logo-options" role="group" aria-label="小埋头像">

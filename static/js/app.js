@@ -120,17 +120,29 @@
   const app = createApp({
     setup() {
       const themeMode = ref(localStorage.getItem('ecs_theme') || 'system');
+      const stylePreset = ref(localStorage.getItem('ecs_style') === 'classic' ? 'classic' : 'default');
       const systemDark = ref(window.matchMedia?.('(prefers-color-scheme: dark)')?.matches || false);
       const isDark = computed(() => themeMode.value === 'dark' || (themeMode.value === 'system' && systemDark.value));
 
       const applyTheme = () => {
         document.documentElement.setAttribute('data-theme', isDark.value ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-style', stylePreset.value);
       };
       const setTheme = (mode) => {
         themeMode.value = mode;
         localStorage.setItem('ecs_theme', mode);
         applyTheme();
         nextTick(() => renderDashboardCharts());
+      };
+      const setStyle = (mode) => {
+        stylePreset.value = mode === 'classic' ? 'classic' : 'default';
+        localStorage.setItem('ecs_style', stylePreset.value);
+        applyTheme();
+        nextTick(() => {
+          renderDashboardCharts();
+          renderDrawerChart();
+          renderHistoryModalChart();
+        });
       };
       const cycleTheme = () => {
         const order = ['system', 'light', 'dark'];
@@ -270,7 +282,9 @@
       const gifSelected=ref(localStorage.getItem('ecs_logo_source')==='gif' && !!localGif.value);
       const displayedLogo=computed(()=>{
         if(gifSelected.value)return allowMotion.value?localGif.value:logo(logoChoice.value);
-        return !privacy.value && brand.logo_url ? brand.logo_url : logo(logoChoice.value);
+        if(!privacy.value && brand.logo_url)return brand.logo_url;
+        if(stylePreset.value==='classic')return 'static/mark.svg';
+        return logo(logoChoice.value);
       });
       const useGif=value=>{
         gifSelected.value=value;
@@ -475,6 +489,7 @@
           { id: 'act-sync', label: '立即同步全部云端实例', hint: '操作', run: () => syncAllInstances() },
           { id: 'act-create', label: '创建新的阿里云 ECS 实例', hint: '向导', run: () => openCreateModal() },
           { id: 'act-theme', label: '切换主题', hint: '外观', run: () => cycleTheme() },
+          { id: 'act-style', label: '切换界面风格（经典青蓝 / 暖杏小埋）', hint: '外观', run: () => setStyle(stylePreset.value === 'classic' ? 'default' : 'classic') },
         ];
         if (!q) return all;
         return all.filter((a) => a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q));
@@ -2807,7 +2822,7 @@
         setHour:(hour,id)=>{const p=rotationModal.form.plan;if(p.hours.length!==24)p.hours=Array(24).fill(0);p.hours[hour]=Number(id)},
         // constants
         REGIONS, OS_OPTIONS, INSTANCE_TYPES, WEEKDAYS, WEBHOOK_PRESETS, currentOrigin,
-        themeMode, isDark, setTheme, cycleTheme, themeText, motion, allowMotion, nav, privacy, togglePrivacy, showBrand, displayedLogo, logoChoice, logos, logo, bandwidth, poolIndex, rowPool, shortcutKey, pageTitle,
+        themeMode, isDark, setTheme, cycleTheme, themeText, stylePreset, setStyle, motion, allowMotion, nav, privacy, togglePrivacy, showBrand, displayedLogo, logoChoice, logos, logo, bandwidth, poolIndex, rowPool, shortcutKey, pageTitle,
         readError,backupStatus,activity,pools,poolKey,summary,multiPool,protectionLabel,poolProtection,gb,issue,regionName,meterState,poolWarning,poolWarnings,
         alertList,visibleInstances,sparkline,lastSample,costLabel,trendPoints,
         privateText,safeLog,accountTotal,protectedName,protectClick,localGif,gifSelected,useGif,selectPortrait,importLogoGif,removeLogoGif,savedThreshold,savedAction,openInstanceLogs,

@@ -7,11 +7,25 @@
 
   const instances = new WeakMap();
 
-  const palette = dark => ({
-    text: dark?'#c4c7e4':'#766261',ink: dark?'#fff5ee':'#362a30',
-    grid:dark?'#3b3e5b':'#eee5dd', tooltipBg:dark?'#282a46':'#fffdf9',
-    line:dark?'#ffb278':'#e26f32',fill:dark?'#ffac6f54':'#ffb07764'
-  });
+  const palette = (dark) => {
+    const classic = root.document?.documentElement?.getAttribute('data-style') === 'classic';
+    if (classic) {
+      return dark ? {
+        text:'#8b98a9', ink:'#eef2f6',
+        grid:'#232c38', tooltipBg:'#11161d',
+        line:'#38bdf8', fill:'rgba(56, 189, 248, 0.22)'
+      } : {
+        text:'#64748b', ink:'#0f172a',
+        grid:'#e2e8f0', tooltipBg:'#ffffff',
+        line:'#0d7490', fill:'rgba(13, 116, 144, 0.18)'
+      };
+    }
+    return {
+      text: dark?'#c4c7e4':'#766261',ink: dark?'#fff5ee':'#362a30',
+      grid:dark?'#3b3e5b':'#eee5dd', tooltipBg:dark?'#282a46':'#fffdf9',
+      line:dark?'#ffb278':'#e26f32',fill:dark?'#ffac6f54':'#ffb07764'
+    };
+  };
   const ensureChart = (el) => {
     if (!el || !root.echarts) return null;
     let entry = instances.get(el);
