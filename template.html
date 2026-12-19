@@ -24,7 +24,7 @@
   <div v-if="booting" class="auth-stage">
     <div class="bento-card" style="padding:36px 44px;text-align:center">
       <div class="brand-orb" style="width:58px;height:58px;margin:0 auto 14px">
-        <img :src="logo(logoChoice)" alt="小埋">
+        <img :src="displayedLogo" alt="">
       </div>
       <div class="fw-700" style="font-size:15px">正在加载控制台…</div>
     </div>
@@ -124,7 +124,7 @@
           <button class="btn" :disabled="syncingAll" @click="syncAllInstances" title="同步实例清单"><sticker name="sync"></sticker>{{syncingAll?'同步中':'同步实例'}}</button>
           <button v-if="config.Accounts.length" class="btn btn-primary" @click="openCreateModal"><sticker name="add"></sticker>创建实例</button>
         </div>
-        <button v-if="activeTab==='settings'" class="btn" data-share-safe @click="activeTab='about'"><sticker name="help"></sticker>在线更新</button>
+        <button v-if="activeTab==='settings'" class="btn" data-share-safe @click="activeTab='about'"><sticker name="help"></sticker>在线更新<i class="unsaved" v-if="updateInfo.update_available"></i></button>
         <button v-if="activeTab==='about'" class="btn" data-share-safe @click="activeTab='settings'"><sticker name="back"></sticker>返回设置</button>
       </div>
       <div v-if="readError" role="alert" class="notice notice-cutoff"><span class="read-failure">{{privacy?'更新失败，当前数据可能过期':readError}}</span><button class="btn" data-share-safe @click="reloadView"><sticker name="sync"></sticker>重新加载</button></div>
@@ -1232,12 +1232,17 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
               <div class="sub-glass"><div class="text-xs text-muted">构建提交</div><div class="fw-700 mono" style="font-size:18px;margin-top:4px">{{ (versionInfo.commit || '').slice(0, 10) }}</div></div>
               <div class="sub-glass"><div class="text-xs text-muted">构建时间</div><div class="fw-700 mono" style="font-size:15px;margin-top:4px">{{ versionInfo.build_date || '--' }}</div></div>
             </div>
-            <div v-if="updateInfo.latest || ['queued','running','error','success'].includes(updateState.status)" class="sub-glass stack" style="gap:8px">
+            <div v-if="updateInfo.latest || updateInfo.message || updateCheckedAt || ['queued','running','error','success'].includes(updateState.status)" class="sub-glass stack" style="gap:8px">
               <div class="row-between">
                 <strong class="text-sm">在线更新状态</strong>
-                <span v-if="updateInfo.latest" class="text-xs mono text-muted">最新可用：{{ updateInfo.latest.version }} ({{ (updateInfo.latest.commit || '').slice(0, 8) }})</span>
+                <div class="row" style="gap:10px">
+                  <span v-if="updateInfo.source_update_available && !updateInfo.image_available" class="text-xs text-muted">镜像构建中，每 15 秒自动复查</span>
+                  <span v-else-if="updateCheckedAt" class="text-xs mono text-muted">上次检查 {{ updateCheckedAt }}</span>
+                  <span v-if="updateInfo.latest" class="text-xs mono text-muted">最新可用：{{ updateInfo.latest.version }} ({{ (updateInfo.latest.commit || '').slice(0, 8) }})</span>
+                </div>
               </div>
-              <div class="text-sm">{{ updateState.message || updateInfo.message || (updateInfo.update_available ? '检测到可用新版本镜像，可一键平滑更新。' : '当前已是最新版本。') }}</div>
+              <div class="text-sm">{{ updateStatusText }}</div>
+              <div v-if="updateState.status === 'error' && updateState.message && updateInfo.update_available" class="text-xs risk">上次更新失败：{{ updateState.message }}</div>
               <div v-if="['queued','running'].includes(updateState.status)" class="glow-meter" aria-hidden="true"><div class="glow-meter-fill" :style="{width: Math.max(8, Math.min(100, Number(updateState.progress || 10))) + '%'}"></div></div>
             </div>
             <div>

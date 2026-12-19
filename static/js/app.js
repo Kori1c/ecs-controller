@@ -258,11 +258,14 @@
       const syncInterval = ref(600);
       const syncingAll = ref(false);
       const versionInfo = reactive({ version: 'dev', commit: 'dev', build_date: '' });
-      const updateInfo = reactive({ configured: false, update_available: false, current_version: '', latest: null, message: '' });
+      const updateInfo = reactive({ configured: false, update_available: false, source_update_available: false, image_available: false, current_version: '', latest: null, message: '' });
       const updateState = reactive({ status: 'idle', phase: '', progress: 0, message: '', target_commit: '' });
       const checkingUpdate = ref(false);
       const startingUpdate = ref(false);
+      const updateCheckedAt = ref('');
       let updatePollTimer = null;
+      let updateAutoCheckTimer = null;
+      let silentUpdateChecking = false;
 
       // Charts state
       const overviewCharts = reactive({ history_24h: [], history_30d: [], account_bars: [] });
@@ -320,7 +323,10 @@
         localStorage.removeItem('ecs_local_logo_gif');
       };
       watch(logoChoice,id=>localStorage.setItem('ecs_logo_style',id));
-      watch(logoChoice,id=>{document.querySelector('link[rel="icon"]').href=logo(id)},{immediate:true});
+      watch([logoChoice, stylePreset],([id, preset])=>{
+        const link = document.querySelector('link[rel="icon"]');
+        if (link) link.href = preset === 'classic' ? 'static/mark.svg' : logo(id);
+      },{immediate:true});
       const shortcutKey = /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
       const themeText = computed(()=>({dark:'深色',light:'浅色',system:'跟随系统'})[themeMode.value]);
       const pageTitle=computed(()=>({dashboard:'流量总览',accounts:'账号与费用',rotation:'自动化',logs:'运行日志',settings:'设置',instances:'实例管理',about:'在线更新'})[activeTab.value]);
@@ -768,6 +774,47 @@
         }
       };
 
+      const stopUpdateAutoCheck = () => {
+        if (updateAutoCheckTimer) {
+          clearTimeout(updateAutoCheckTimer);
+          updateAutoCheckTimer = null;
+        }
+      };
+
+      const updateStatusText = computed(() => {
+        if (['queued', 'running'].includes(updateState.status)) {
+          return updateState.message || '正在执行在线更新…';
+        }
+        if (updateInfo.update_available) {
+          return updateInfo.message || '检测到可用新版本镜像，可一键平滑更新。';
+        }
+        if (updateInfo.source_update_available && !updateInfo.image_available) {
+          return updateInfo.message || '检测到源码更新，Docker 镜像正在构建中，稍后将自动刷新…';
+        }
+        if (updateInfo.message) return updateInfo.message;
+        if (updateState.status === 'error' && updateState.message) return updateState.message;
+        if (updateState.status === 'success' && updateState.message) return updateState.message;
+        return '当前已是最新版本。';
+      });
+
+      const scheduleUpdateAutoCheck = () => {
+        stopUpdateAutoCheck();
+        if (!loggedIn.value || document.hidden) return;
+        let delay = 600000;
+        if (activeTab.value === 'about') {
+          delay = (updateInfo.source_update_available && !updateInfo.image_available) ? 15000 : 60000;
+        }
+        updateAutoCheckTimer = setTimeout(() => {
+          updateAutoCheckTimer = null;
+          if (!loggedIn.value || document.hidden) return;
+          if (['queued', 'running'].includes(updateState.status)) {
+            scheduleUpdateAutoCheck();
+            return;
+          }
+          void checkForUpdates({ silent: true });
+        }, delay);
+      };
+
       const fetchUpdateStatus = async () => {
         try {
           const data = await API.getJSON('get_update_status');
@@ -791,10 +838,13 @@
 
       const checkForUpdates = async (options) => {
         const silent = options?.silent === true;
-        checkingUpdate.value = true;
+        if (checkingUpdate.value || silentUpdateChecking) return;
+        if (silent) silentUpdateChecking = true;
+        else checkingUpdate.value = true;
         try {
           const data = await API.getJSON('check_update');
-          Object.assign(updateInfo, { latest: null, message: '', ...data });
+          Object.assign(updateInfo, { latest: null, message: '', source_update_available: false, image_available: false, ...data });
+          updateCheckedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false });
           await fetchUpdateStatus();
           if (!silent) {
             if (data.configured === false) {
@@ -812,7 +862,9 @@
             notifyToast(e.message || '检查更新失败', 'error');
           }
         } finally {
-          checkingUpdate.value = false;
+          if (silent) silentUpdateChecking = false;
+          else checkingUpdate.value = false;
+          scheduleUpdateAutoCheck();
         }
       };
 
@@ -864,6 +916,7 @@
         await reloadView();
         if(!loggedIn.value)return;
         await Promise.allSettled([fetchVersionInfo(),fetchSpotTemplates()]);
+        void checkForUpdates({ silent: true });
         stopPolling();
         pollTimer=setInterval(()=>{if(!document.hidden)reloadView(false)},30000);
       };
@@ -878,6 +931,8 @@
         Object.assign(overviewCharts,{history_24h:[],history_30d:[],account_bars:[]});
         activeTab.value='dashboard';settingsSubTab.value='protection';
         stopPolling();
+        stopUpdatePoll();
+        stopUpdateAutoCheck();
         logController.stop();
         API.clearCsrfToken();
         instances.value = [];
@@ -2676,8 +2731,9 @@
           if (settingsSubTab.value === 'apikeys') await fetchAPIKeys();
           if (settingsSubTab.value === 'security') await fetchSessions();
         } else if (tab === 'about') {
-          await Promise.allSettled([fetchVersionInfo(), fetchUpdateStatus(), checkForUpdates({ silent: true })]);
+          await Promise.allSettled([fetchVersionInfo(), checkForUpdates({ silent: true })]);
         }
+        scheduleUpdateAutoCheck();
       });
 
       watch(settingsSubTab, async (sub) => {
@@ -2719,6 +2775,13 @@
       const handleVisibility = () => {
         if (!document.hidden && loggedIn.value) {
           reloadView(false);
+          if (activeTab.value === 'about') {
+            void checkForUpdates({ silent: true });
+          } else {
+            scheduleUpdateAutoCheck();
+          }
+        } else {
+          stopUpdateAutoCheck();
         }
       };
 
@@ -2801,6 +2864,8 @@
       onBeforeUnmount(() => {
         clearInterval(clockTickTimer);
         stopEipPoll();
+        stopUpdatePoll();
+        stopUpdateAutoCheck();
         reducedMedia.removeEventListener?.("change",reducedChanged);
         stopPolling();
         logController.dispose();
@@ -2836,7 +2901,7 @@
         confirmDialog, resolveConfirm,
         // core data
         config, settingsDirty, instances, filteredInstances, systemLastRun, syncInterval, syncingAll, versionInfo,
-        updateInfo, updateState, checkingUpdate, startingUpdate, checkForUpdates, startOnlineUpdate,
+        updateInfo, updateState, updateStatusText, updateCheckedAt, checkingUpdate, startingUpdate, checkForUpdates, startOnlineUpdate,
         scopeInstances,runningCount, stoppedCount, spotCount, onlineProbeCount, configuredProbeCount, softBreakerCount,
         billingSummary, instanceSearch, instanceFilter, instanceOwnerFilter, instanceViewMode, setInstanceViewMode, canDragInstances, draggingInstId, onInstanceDragStart, onInstanceDrop, busyIds, openMenuId, toggleActionMenu, closeActionMenu,
         drawerOpen, drawerInst, drawerChartRange, drawerChartEl, drawerHistoryLoading, openInstanceDrawer, closeInstanceDrawer,
