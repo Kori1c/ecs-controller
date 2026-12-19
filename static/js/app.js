@@ -309,7 +309,7 @@
       watch(logoChoice,id=>{document.querySelector('link[rel="icon"]').href=logo(id)},{immediate:true});
       const shortcutKey = /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
       const themeText = computed(()=>({dark:'深色',light:'浅色',system:'跟随系统'})[themeMode.value]);
-      const pageTitle=computed(()=>({dashboard:'流量总览',accounts:'账号与费用',rotation:'自动化',logs:'运行日志',settings:'设置',instances:'实例管理',about:'版本信息'})[activeTab.value]);
+      const pageTitle=computed(()=>({dashboard:'流量总览',accounts:'账号与费用',rotation:'自动化',logs:'运行日志',settings:'设置',instances:'实例管理',about:'在线更新'})[activeTab.value]);
       const readError=ref(''), backupStatus=ref(''), activity=ref([]);
       const poolKey=ref(''), savedThreshold=ref(95), savedAction=ref('stop_and_notify');
       const pools=computed(()=>overviewCharts.account_bars);
@@ -471,7 +471,7 @@
           { id: 'tab-accounts', label: '前往 账号与费用中心', hint: '页面', run: () => { activeTab.value = 'accounts'; } },
           { id: 'tab-settings', label: '前往 系统设置', hint: '页面', run: () => { activeTab.value = 'settings'; } },
           { id: 'tab-logs', label: '前往 运行日志', hint: '页面', run: () => { activeTab.value = 'logs'; } },
-          { id: 'tab-about', label: '前往 镜像与版本信息', hint: '页面', run: () => { activeTab.value = 'about'; } },
+          { id: 'tab-about', label: '前往 在线更新', hint: '页面', run: () => { activeTab.value = 'about'; } },
           { id: 'act-sync', label: '立即同步全部云端实例', hint: '操作', run: () => syncAllInstances() },
           { id: 'act-create', label: '创建新的阿里云 ECS 实例', hint: '向导', run: () => openCreateModal() },
           { id: 'act-theme', label: '切换主题', hint: '外观', run: () => cycleTheme() },

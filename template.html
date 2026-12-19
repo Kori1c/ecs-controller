@@ -123,7 +123,7 @@
           <button class="btn" :disabled="syncingAll" @click="syncAllInstances" title="同步实例清单"><sticker name="sync"></sticker>{{syncingAll?'同步中':'同步实例'}}</button>
           <button v-if="config.Accounts.length" class="btn btn-primary" @click="openCreateModal"><sticker name="add"></sticker>创建实例</button>
         </div>
-        <button v-if="activeTab==='settings'" class="btn" data-share-safe @click="activeTab='about'"><sticker name="help"></sticker>版本信息</button>
+        <button v-if="activeTab==='settings'" class="btn" data-share-safe @click="activeTab='about'"><sticker name="help"></sticker>在线更新</button>
         <button v-if="activeTab==='about'" class="btn" data-share-safe @click="activeTab='settings'"><sticker name="back"></sticker>返回设置</button>
       </div>
       <div v-if="readError" role="alert" class="notice notice-cutoff"><span class="read-failure">{{privacy?'更新失败，当前数据可能过期':readError}}</span><button class="btn" data-share-safe @click="reloadView"><sticker name="sync"></sticker>重新加载</button></div>
@@ -1211,7 +1211,7 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
       <template v-if="activeTab === 'about'">
         <div class="bento-card bento-enter">
           <div class="card-head bordered row-between">
-            <div><h2 class="card-title">控制台版本与在线升级</h2><p class="card-sub">支持 Docker 在线预构建镜像平滑更新或命令行升级，全程保留现有 SQLite 数据卷与加密凭据</p></div>
+            <div><h2 class="card-title">在线更新与版本信息</h2><p class="card-sub">支持 Docker 在线预构建镜像平滑更新或命令行升级，全程保留现有 SQLite 数据卷与加密凭据</p></div>
             <div class="row" style="gap:8px">
               <button class="btn" data-share-safe :disabled="checkingUpdate || ['queued','running'].includes(updateState.status)" @click="checkForUpdates"><sticker name="sync"></sticker>{{ checkingUpdate ? '检查中…' : '检查更新' }}</button>
               <button v-if="updateInfo.update_available && updateInfo.configured" class="btn btn-primary" data-share-safe :disabled="startingUpdate || ['queued','running'].includes(updateState.status)" @click="startOnlineUpdate"><sticker name="protect"></sticker>{{ startingUpdate ? '提交中…' : ('立即更新至 ' + (updateInfo.latest?.version || '新版')) }}</button>
