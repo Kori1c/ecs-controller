@@ -1,4 +1,4 @@
-// Keep portraits for content and commands. Navigation uses its own illustrated SVG set.
+// Keep portraits for content and commands in classic theme; delegate bespoke icon sets to ECSThemes.
 (function (root) {
   'use strict';
   const portraits = {
@@ -10,7 +10,7 @@
     add:'wave', create:'wave', edit:'tools', save:'star', remove:'blush', copy:'book', close:'wink',
     up:'star', down:'nap', back:'wave', sync:'clock', swap:'tools', send:'wave', power:'play', stop:'nap',
     download:'laptop', upload:'cola', next:'search', help:'search', label:'book', speed:'clock',
-    star:'star', theme:'wink'
+    star:'star', theme:'wink', palette:'wink'
   };
   // Icon-only controls retain an unambiguous symbol as well as an accessible label.
   const marks = {
@@ -26,13 +26,18 @@
     notify:'M3 11l1-5a4 4 0 0 1 8 0l1 5Zm4 2h2',
     ddns:'M8 2a6 6 0 1 0 .01 0M2 8h12M8 2Q3 8 8 14Q13 8 8 2',
     security:'M4 7h8v6H4ZM6 7V5a2 2 0 0 1 4 0v2',
-    up:'M8 13V3m-4 4 4-4 4 4', down:'M8 3v10m-4-4 4 4 4-4'
+    up:'M8 13V3m-4 4 4-4 4 4', down:'M8 3v10m-4-4 4 4 4-4',
+    palette:'M8 2a6 6 0 1 0 0 12c1 0 1.7-.7 1.7-1.6 0-.8.6-1.4 1.4-1.4h1A2.6 2.6 0 0 0 14 8 6 6 0 0 0 8 2Z'
   };
 
   root.ECSSticker = {
     props: { name: String },
     render() {
       const h=root.Vue.h;
+      const activeStyle=(this && this.$root && this.$root.uiStyle) || 'classic';
+      if(activeStyle!=='classic' && root.ECSThemes && typeof root.ECSThemes.renderSticker==='function'){
+        return root.ECSThemes.renderSticker(h,activeStyle,this.name);
+      }
       const name=Object.hasOwn(portraits,this.name)?this.name:'star';
       const portrait=h('img',{src:'static/img/umaru/'+portraits[name]+'.webp',alt:'',draggable:false});
       const mark=Object.hasOwn(marks,name) && h('svg',{
