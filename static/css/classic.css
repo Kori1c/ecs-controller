@@ -1,91 +1,91 @@
-/* Classic Cyan-Slate engineering theme (restored from pre-PR#16 bd82290 static/app.css).
+/* Classic Ice-Mist Blue theme (exact v1.17.12 / b310389 palette).
  * Activated when <html data-style="classic"> is selected in Settings -> Appearance.
  * Deliberately keeps IDENTICAL box-model dimensions (heights, paddings, font-sizes,
  * widths, gaps) as the default theme so switching styles never causes layout jumps. */
 
 :root[data-style="classic"] {
-  --bg: #f5f7fa;
-  --panel: #ffffff;
-  --stripe: #f8fafc;
-  --sub: #edf2f7;
-  --border: #e2e8f0;
-  --rule: #e2e8f0;
-  --ink: #0f172a;
-  --ink-muted: #64748b;
-  --accent: #0d7490;
-  --accent-strong: #095c73;
-  --tint: #e6f4f8;
+  --bg: #edf4f8;
+  --panel: #f9fcfe;
+  --stripe: #f4f8fa;
+  --sub: #e5eff5;
+  --border: #d3e0e8;
+  --rule: #dce7ee;
+  --ink: #102a43;
+  --ink-muted: #5d7487;
+  --accent: #0f7894;
+  --accent-strong: #0b6078;
+  --tint: #dff3f7;
   --live: #087d6f;
   --live-bg: #eafaf6;
   --danger: #b23a50;
   --danger-bg: #fff2f4;
   --warn: #9a661f;
   --warn-bg: #fff8ec;
-  --button: #0d7490;
-  --button-edge: #095c73;
+  --button: #0f7894;
+  --button-edge: #0b6078;
   --button-ink: #ffffff;
-  --sky: #0284c7;
-  --sky-wash: #e0f2fe;
-  --dusk: #475569;
+  --sky: #0f7894;
+  --sky-wash: #dff3f7;
+  --dusk: #5d7487;
   --dusk-wash: #eef3f6;
-  --pearl: #f8fafc;
-  --bill-bg: #f8fafc;
-  --bill-border: #e2e8f0;
-  --bill-ink: #0f172a;
-  --room-base: #ffffff;
-  --room-text: #0f172a;
-  --room-muted: #64748b;
-  --room-track: #e2e8f0;
-  --room-selector: #f1f5f9;
-  --pixel: #475569;
-  --pixel-bg: #eef2f6;
-  --focus: #0d7490;
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px -14px rgba(15, 23, 42, 0.12);
-  --shadow-lg: 0 18px 46px -18px rgba(15, 23, 42, 0.2), 0 4px 12px -6px rgba(15, 23, 42, 0.08);
-  --scrim: rgba(15, 23, 42, 0.36);
+  --pearl: #f4f8fa;
+  --bill-bg: #f4f8fa;
+  --bill-border: #d3e0e8;
+  --bill-ink: #102a43;
+  --room-base: #f9fcfe;
+  --room-text: #102a43;
+  --room-muted: #5d7487;
+  --room-track: #d3e0e8;
+  --room-selector: #eef5f8;
+  --pixel: #5d7487;
+  --pixel-bg: #e5eff5;
+  --focus: #0f7894;
+  --shadow: 0 1px 2px rgba(16, 42, 67, 0.04), 0 6px 18px -14px rgba(16, 42, 67, 0.14);
+  --shadow-lg: 0 18px 46px -18px rgba(16, 42, 67, 0.22), 0 4px 12px -6px rgba(16, 42, 67, 0.08);
+  --scrim: rgba(16, 42, 67, 0.34);
 }
 
-/* Softer cool-slate dark palette (lighter & airier than near-black) */
+/* Exact v1.17.12 ocean-cyan night palette (airy blue-slate, not harsh black) */
 :root[data-style="classic"][data-theme="dark"] {
-  --bg: #141a24;
-  --panel: #1b2330;
-  --stripe: #1f2837;
-  --sub: #232e3f;
-  --border: #2f3d52;
-  --rule: #283447;
-  --ink: #f1f5f9;
-  --ink-muted: #9aa9be;
-  --accent: #38bdf8;
-  --accent-strong: #0ea5e9;
-  --tint: rgba(56, 189, 248, 0.15);
-  --live: #6ee7b7;
-  --live-bg: rgba(52, 211, 153, 0.14);
-  --danger: #fca5a5;
-  --danger-bg: rgba(248, 113, 113, 0.14);
-  --warn: #fcd34d;
-  --warn-bg: rgba(251, 191, 36, 0.14);
-  --button: #0ea5e9;
-  --button-edge: #0284c7;
-  --button-ink: #061824;
-  --sky: #38bdf8;
-  --sky-wash: rgba(56, 189, 248, 0.14);
-  --dusk: #94a3b8;
-  --dusk-wash: rgba(148, 163, 184, 0.14);
-  --pearl: #202a39;
-  --bill-bg: #1f2837;
-  --bill-border: #314056;
-  --bill-ink: #f1f5f9;
-  --room-base: #1b2330;
-  --room-text: #f1f5f9;
-  --room-muted: #9aa9be;
-  --room-track: #2b384b;
-  --room-selector: #232e3f;
-  --pixel: #cbd5e1;
-  --pixel-bg: #263346;
-  --focus: #38bdf8;
-  --shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 26px -18px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 22px 54px -20px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.05);
-  --scrim: rgba(9, 13, 20, 0.52);
+  --bg: #0b1724;
+  --panel: #12283b;
+  --stripe: #172f43;
+  --sub: #19384d;
+  --border: #2b4a60;
+  --rule: #234055;
+  --ink: #e8f2f7;
+  --ink-muted: #91abba;
+  --accent: #5cc4d8;
+  --accent-strong: #38a8c1;
+  --tint: #163f50;
+  --live: #93dfd1;
+  --live-bg: #183d3c;
+  --danger: #f2b5c0;
+  --danger-bg: #3b2932;
+  --warn: #edcf98;
+  --warn-bg: #3b3227;
+  --button: #3f9eb0;
+  --button-edge: #38a8c1;
+  --button-ink: #082631;
+  --sky: #5cc4d8;
+  --sky-wash: #163f50;
+  --dusk: #a5bac7;
+  --dusk-wash: #263c4d;
+  --pearl: #152e42;
+  --bill-bg: #102235;
+  --bill-border: #2b4a60;
+  --bill-ink: #e8f2f7;
+  --room-base: #12283b;
+  --room-text: #e8f2f7;
+  --room-muted: #91abba;
+  --room-track: #263c4d;
+  --room-selector: #102235;
+  --pixel: #a5bac7;
+  --pixel-bg: #263c4d;
+  --focus: #5cc4d8;
+  --shadow: 0 1px 0 rgba(232, 242, 247, 0.04) inset, 0 10px 26px -18px rgba(4, 12, 20, 0.5);
+  --shadow-lg: 0 22px 54px -20px rgba(4, 12, 20, 0.62), 0 0 0 1px rgba(232, 242, 247, 0.06);
+  --scrim: rgba(7, 16, 26, 0.52);
 }
 
 /* =========================================================================
@@ -106,8 +106,8 @@
 
 [data-style="classic"] .app-root {
   background:
-    radial-gradient(ellipse 80% 42% at 15% 0%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 60%),
-    radial-gradient(ellipse 65% 38% at 90% 0%, color-mix(in srgb, var(--live) 4%, transparent), transparent 58%),
+    radial-gradient(circle at 8% -10%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 28%),
+    radial-gradient(circle at 94% 0%, color-mix(in srgb, var(--sub) 70%, transparent), transparent 24%),
     var(--bg);
 }
 
