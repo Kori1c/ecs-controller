@@ -11,13 +11,13 @@
     const classic = root.document?.documentElement?.getAttribute('data-style') === 'classic';
     if (classic) {
       return dark ? {
-        text:'#8b98a9', ink:'#eef2f6',
-        grid:'#232c38', tooltipBg:'#11161d',
+        text:'#9aa9be', ink:'#f1f5f9',
+        grid:'#2f3d52', tooltipBg:'#1b2330',
         line:'#38bdf8', fill:'rgba(56, 189, 248, 0.22)'
       } : {
         text:'#64748b', ink:'#0f172a',
         grid:'#e2e8f0', tooltipBg:'#ffffff',
-        line:'#0d7490', fill:'rgba(13, 116, 144, 0.18)'
+        line:'#0d7490', fill:'rgba(13, 116, 144, 0.16)'
       };
     }
     return {
