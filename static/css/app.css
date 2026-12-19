@@ -751,3 +751,190 @@ h2 .sticker{width:23px;height:23px}
 .filter-wrap{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0}
 .filter-wrap .input,.filter-wrap .select{min-width:0;max-width:100%}
 @media(max-width:600px){.wizard-steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* === Silky Compositor-Only Motion System (auto-disabled by .no-motion & prefers-reduced-motion) === */
+:root {
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
+}
+
+@keyframes ui-rise-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes ui-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes ui-modal-pop {
+  from { opacity: 0; transform: translateY(10px) scale(0.972); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes ui-palette-drop {
+  from { opacity: 0; transform: translateY(-10px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes ui-drawer-in {
+  from { opacity: 0.4; transform: translateX(32px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes ui-popover-in {
+  from { opacity: 0; transform: translateY(-5px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes ui-toast-in {
+  from { opacity: 0; transform: translateX(22px) scale(0.97); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+@keyframes ui-accordion-in {
+  from { opacity: 0; transform: translateY(-5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes ui-beacon-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 38%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent); }
+}
+
+@keyframes ui-soft-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.045); opacity: 1; }
+}
+
+/* View & Bento staggered entrances */
+.bento-enter,
+.deck-stage.overview > .summary-pair,
+.deck-stage.overview > .overview-warning,
+.deck-stage.overview > .machines,
+.deck-stage > .page-heading,
+.auth-showcase {
+  animation: ui-rise-in 0.38s var(--ease-out-quint) both;
+}
+
+.deck-stage.overview > .overview-warning { animation-delay: 0.04s; }
+.deck-stage.overview > .machines { animation-delay: 0.07s; }
+.bento-grid-12.bento-enter > .bento-card:nth-child(2) { animation: ui-rise-in 0.42s var(--ease-out-quint) 0.05s both; }
+.bento-grid-12.bento-enter > .bento-card:nth-child(3) { animation: ui-rise-in 0.44s var(--ease-out-quint) 0.09s both; }
+.auth-stage .brand-orb { animation: ui-soft-breathe 2.2s ease-in-out infinite; }
+
+/* Overlays: modal, palette, drawer, popover, toast */
+.modal-scrim,
+.palette-scrim,
+.drawer-scrim {
+  animation: ui-fade-in 0.2s var(--ease-out-quint) both;
+}
+
+.modal-box { animation: ui-modal-pop 0.26s var(--ease-out-quint) both; }
+.palette-box { animation: ui-palette-drop 0.24s var(--ease-out-quint) both; }
+.drawer-panel { animation: ui-drawer-in 0.3s var(--ease-out-quint) both; }
+.book-pop { transform-origin: top right; animation: ui-popover-in 0.18s var(--ease-out-quint) both; }
+.book-row:nth-last-child(-n+2) .book-pop { transform-origin: bottom right; }
+.toast-item { animation: ui-toast-in 0.26s var(--ease-out-quint) both; }
+
+/* Accordions & details */
+.pool-detail[open] > .pool-lines,
+.ledger[open] > .table-scroll,
+.ledger[open] > .ledger-parts {
+  animation: ui-accordion-in 0.24s var(--ease-out-quint) both;
+}
+
+/* Live running status indicator breathing halo */
+.tag-live .beacon {
+  animation: ui-beacon-pulse 2.6s ease-in-out infinite;
+}
+
+/* Smooth interactive micro-transitions & tactile press */
+.btn,
+.weekday-btn,
+.seg-btn,
+.settings-pill,
+.tool,
+.primary button,
+.mask-switch,
+.palette-item,
+.mobile-dock button,
+.book-options {
+  transition:
+    background-color 0.18s var(--ease-out-quint),
+    color 0.18s var(--ease-out-quint),
+    border-color 0.18s var(--ease-out-quint),
+    box-shadow 0.2s var(--ease-out-quint),
+    transform 0.16s var(--ease-out-quint);
+}
+
+.btn:active:not(:disabled),
+.weekday-btn:active,
+.seg-btn:active,
+.settings-pill:active,
+.tool:active,
+.mask-switch:active,
+.mobile-dock button:active {
+  transform: scale(0.968);
+}
+
+.switch-track {
+  transition: background-color 0.22s var(--ease-out-quint), box-shadow 0.2s var(--ease-out-quint);
+}
+
+.switch-track::before {
+  transition: margin-left 0.24s var(--ease-spring), transform 0.24s var(--ease-spring), background-color 0.2s ease;
+}
+
+.glow-meter-fill {
+  transition: width 0.52s var(--ease-out-quint), background-color 0.25s ease;
+}
+
+.inst-card,
+.node-card {
+  transition: border-color 0.2s var(--ease-out-quint), box-shadow 0.24s var(--ease-out-quint), transform 0.22s var(--ease-out-quint);
+}
+
+.inst-card:hover {
+  transform: translateY(-2px);
+}
+
+.fleet-row:not(.fleet-head),
+.book-row:not(.book-header),
+.data-table tbody tr,
+.log-row {
+  transition: background-color 0.15s ease;
+}
+
+.input,
+.select,
+.textarea,
+.under-meter button,
+.cost-pair {
+  transition: border-color 0.18s var(--ease-out-quint), box-shadow 0.2s var(--ease-out-quint), background-color 0.18s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bento-enter,
+  .deck-stage.overview > .summary-pair,
+  .deck-stage.overview > .overview-warning,
+  .deck-stage.overview > .machines,
+  .deck-stage > .page-heading,
+  .auth-showcase,
+  .auth-stage .brand-orb,
+  .modal-scrim,
+  .palette-scrim,
+  .drawer-scrim,
+  .modal-box,
+  .palette-box,
+  .drawer-panel,
+  .book-pop,
+  .toast-item,
+  .pool-detail[open] > .pool-lines,
+  .ledger[open] > .table-scroll,
+  .ledger[open] > .ledger-parts,
+  .tag-live .beacon {
+    animation: none !important;
+  }
+}
