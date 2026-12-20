@@ -32,7 +32,7 @@ func TestAccountBillingKeepsUnknownDistinctFromZero(t *testing.T) {
 	if billing["monthly_cost"] != nil || billing["balance"] != nil || billing["error"] == nil || billing["currency"] != "USD" {
 		t.Fatalf("unknown data became valid zero: %+v", billing)
 	}
-	st.SetBillingCache(id, "bill_overview", app.BillingNow(time.Now()).Format("2006-01"), map[string]any{"monthly_cost": 0.13259, "currency": "USD"})
+	st.SetBillingCache(id, "bill_overview", time.Now().Format("2006-01"), map[string]any{"monthly_cost": 0.13259, "currency": "USD"})
 	billing = read()
 	if billing["monthly_cost"] != 0.13259 || billing["balance"] != nil {
 		t.Fatal("partial summary hidden or filled with zero")
@@ -41,17 +41,5 @@ func TestAccountBillingKeepsUnknownDistinctFromZero(t *testing.T) {
 	billing = read()
 	if billing["balance"] != float64(0) || billing["error"] != nil {
 		t.Fatalf("traffic failure incorrectly invalidated valid billing: %+v", billing)
-	}
-}
-
-func TestCostCurrencySeparateFromBalance(t *testing.T) {
-	b := map[string]any{"balance": 1.0, "currency": "USD"}
-	attachMonthlyCost(b, map[string]any{"monthly_cost": 2.25, "currency": "CNY"}, "international")
-	if b["monthly_cost"] != nil {
-		t.Fatal("accepted ambiguous legacy CNY")
-	}
-	attachMonthlyCost(b, map[string]any{"monthly_cost": 2.25, "currency": "CNY", "cost_currency": "CNY"}, "international")
-	if b["monthly_cost"] != 2.25 || b["cost_currency"] != "CNY" || b["currency"] != "USD" {
-		t.Fatal("lost bill currency")
 	}
 }

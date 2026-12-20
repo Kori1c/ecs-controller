@@ -40,7 +40,7 @@ func (s *Service) TestAccount(parent context.Context, region, siteType string) A
 		{ID: "ecs_read", Name: "查看实例", Required: true, Policy: "AliyunECSFullAccess"},
 		{ID: "cms", Name: "实例流量（CMS）", Required: true, Policy: "AliyunCloudMonitorReadOnlyAccess"},
 		{ID: "cdt", Name: "账号流量（CDT）", Required: true, Policy: "AliyunCDTReadOnlyAccess"},
-		{ID: "eip_read", Name: "公网 IP 和带宽", Required: true, Policy: "AliyunVPCReadOnlyAccess"},
+		{ID: "eip_read", Name: "公网 IP 和带宽", Required: true, Policy: "AliyunCloudMonitorReadOnlyAccess"},
 		{ID: "ecs_start", Name: "开机", Required: true, Policy: "AliyunECSFullAccess"},
 		{ID: "ecs_stop", Name: "关机 / 流量超限自动关机", Required: true, Policy: "AliyunECSFullAccess"},
 		{ID: "ecs_delete", Name: "释放实例", Policy: "AliyunECSFullAccess"},
@@ -124,10 +124,10 @@ func (s *Service) TestAccount(parent context.Context, region, siteType string) A
 	probes := []probe{
 		{index: 1, client: s.CMS, action: "DescribeMetricList", params: metricParams},
 		{index: 2, client: s.CDT, action: "ListCdtInternetTraffic"},
-		{index: 3, client: s.EIP, action: "DescribeEipAddresses", params: map[string]string{"RegionId": region, "PageSize": "1"}},
+		{index: 3, client: s.EIP, action: "DescribeEipAddresses", params: map[string]string{"RegionId": region, "MaxResults": "1"}},
 		{index: 8, client: s.VPC, action: "CreateVpc", params: map[string]string{"RegionId": region, "CidrBlock": "192.168.0.0/16", "DryRun": "true"}, dryRun: true},
 		{index: 11, client: bss, action: "QueryAccountBalance"},
-		{index: 12, client: bss, action: "QueryBillOverview", params: map[string]string{"BillingCycle": cycle}},
+		{index: 12, client: bss, action: "QueryBillOverview", params: map[string]string{"BillingCycle": cycle, "Granularity": "MONTHLY"}},
 		{index: 13, client: bss, action: "DescribeInstanceBill", params: map[string]string{"BillingCycle": cycle, "Granularity": "MONTHLY", "MaxResults": "1"}},
 		{index: 14, client: bss, action: "DescribeSplitItemBill", params: map[string]string{"BillingCycle": cycle, "BillingDate": time.Now().Format("2006-01-02"), "Granularity": "DAILY", "MaxResults": "1"}},
 	}

@@ -66,7 +66,7 @@ func TestMissingInstanceIsPurgedAfterCompleteInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := time.Date(2026, 8, 31, 12, 0, 0, 0, app.BeijingLocation)
+	start := time.Date(2026, 8, 31, 12, 0, 0, 0, time.Local)
 	result, err := SyncGroup(context.Background(), st, group, &fakeClient{}, start, nil)
 	if err != nil || result.Purged != 1 {
 		t.Fatalf("missing instance was not purged: result=%+v err=%v", result, err)
@@ -114,7 +114,7 @@ func TestInventoryPurgingQueuesOnlySanitizedDDNSCleanup(t *testing.T) {
 	if err := st.UpsertAccount(app.Account{AccessKeyID: "ak", AccessKeySecret: "secret-value", RegionID: "cn-test", GroupKey: group.GroupKey, InstanceID: "i-old", InstanceStatus: "Running"}); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Date(2026, 8, 31, 12, 0, 0, 0, app.BeijingLocation)
+	start := time.Date(2026, 8, 31, 12, 0, 0, 0, time.Local)
 	if _, err := SyncGroup(context.Background(), st, group, &fakeClient{}, start, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestPurgedInstanceCanBeDiscoveredAsANewRecord(t *testing.T) {
 	if err := st.UpsertAccount(app.Account{AccessKeyID: "ak", AccessKeySecret: "sk", RegionID: "cn-test", GroupKey: group.GroupKey, InstanceID: "i-1", InstanceStatus: "Running"}); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Date(2026, 8, 31, 12, 0, 0, 0, app.BeijingLocation)
+	start := time.Date(2026, 8, 31, 12, 0, 0, 0, time.Local)
 	if _, err := SyncGroup(context.Background(), st, group, &fakeClient{}, start, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -1,15 +1,20 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/crypto/nacl/secretbox"
 )
 
-// Core durable tables required in every backup (including legacy v1.x archives).
+// These tables contain durable user data. Runtime sessions, jobs and one-time
+// challenges are intentionally excluded from backups and recreated empty.
 var backupTables = []string{
 	"settings",
 	"accounts",
@@ -21,16 +26,10 @@ var backupTables = []string{
 	"passkey_credentials",
 }
 
-// Optional newer durable tables included in backups and restored when present.
 var optionalBackupTables = []string{
-	"history_days", "cost_days", "cdt_live", "traffic_stops", "shared_billing_cache",
-	"traffic_probes",
-	"spot_templates",
-	"rotation_groups",
-	"rotation_members",
+	"eip_swaps",
+	"dns_bindings",
 	"api_keys",
-	"keepalives",
-	"dns_records",
 }
 
 // Snapshot creates a consistent SQLite snapshot even while WAL mode is active.
@@ -50,10 +49,9 @@ func (s *Store) Snapshot(path string) error {
 	return nil
 }
 
-// RestoreSnapshot replaces durable rows in the current database and re-encrypts
-// all restored secrets with this installation's on-disk encryption key inside
-// the same SQLite transaction, making cross-machine restores restart-safe and
-// backward-compatible with older backup schemas.
+// RestoreSnapshot replaces durable rows in the current database without
+// replacing the open SQLite file. This keeps the running server consistent and
+// lets the caller invalidate sessions in the same transaction.
 func (s *Store) RestoreSnapshot(path string, encryptionKey [32]byte) error {
 	if path == "" {
 		return fmt.Errorf("snapshot path is empty")
@@ -85,27 +83,6 @@ func (s *Store) RestoreSnapshot(path string, encryptionKey [32]byte) error {
 		}
 	}
 
-	sourceTableExists := map[string]bool{}
-	for _, table := range append(append([]string(nil), backupTables...), optionalBackupTables...) {
-		var count int
-		if err := source.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err == nil && count == 1 {
-			sourceTableExists[table] = true
-		}
-	}
-
-	sourceCols := map[string][]string{}
-	for table, exists := range sourceTableExists {
-		if !exists {
-			continue
-		}
-		cols, err := tableColumnIntersection(source, s.DB, table)
-		if err != nil {
-			return fmt.Errorf("inspect columns for %s: %w", table, err)
-		}
-		sourceCols[table] = cols
-	}
-	_ = source.Close()
-
 	if _, err := s.DB.Exec(`ATTACH DATABASE ? AS restore_source`, path); err != nil {
 		return fmt.Errorf("attach restore snapshot: %w", err)
 	}
@@ -116,6 +93,51 @@ func (s *Store) RestoreSnapshot(path string, encryptionKey [32]byte) error {
 		}
 	}()
 
+	tableColLists := make(map[string]string, len(backupTables))
+	for _, table := range backupTables {
+		targetCols, err := tableColumns(s.DB, "main", table)
+		if err != nil {
+			return fmt.Errorf("restore database: %w", err)
+		}
+		sourceCols, err := tableColumns(s.DB, "restore_source", table)
+		if err != nil {
+			return fmt.Errorf("restore database: %w", err)
+		}
+		cols := commonColumns(targetCols, sourceCols)
+		if len(cols) == 0 {
+			return fmt.Errorf("restore database: table %s has no compatible columns", table)
+		}
+		quotedCols := make([]string, len(cols))
+		for i, col := range cols {
+			quotedCols[i] = quoteSQLiteIdentifier(col)
+		}
+		tableColLists[table] = strings.Join(quotedCols, ",")
+	}
+	optionalColLists := make(map[string]string, len(optionalBackupTables))
+	for _, table := range optionalBackupTables {
+		var count int
+		if err := source.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil || count != 1 {
+			continue
+		}
+		targetCols, err := tableColumns(s.DB, "main", table)
+		if err != nil {
+			continue
+		}
+		sourceCols, err := tableColumns(s.DB, "restore_source", table)
+		if err != nil {
+			continue
+		}
+		cols := commonColumns(targetCols, sourceCols)
+		if len(cols) == 0 {
+			continue
+		}
+		quotedCols := make([]string, len(cols))
+		for i, col := range cols {
+			quotedCols[i] = quoteSQLiteIdentifier(col)
+		}
+		optionalColLists[table] = strings.Join(quotedCols, ",")
+	}
+
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return fmt.Errorf("begin restore: %w", err)
@@ -124,36 +146,35 @@ func (s *Store) RestoreSnapshot(path string, encryptionKey [32]byte) error {
 		_ = tx.Rollback()
 		return fmt.Errorf("restore database: %w", cause)
 	}
-
-	allDurable := append(append([]string(nil), backupTables...), optionalBackupTables...)
-	for _, table := range allDurable {
+	for _, table := range backupTables {
+		colList := tableColLists[table]
 		if _, err := tx.Exec(`DELETE FROM ` + table); err != nil {
 			return rollback(err)
 		}
-		if !sourceTableExists[table] || len(sourceCols[table]) == 0 {
-			continue
-		}
-		colList := strings.Join(sourceCols[table], ",")
 		if _, err := tx.Exec(`INSERT INTO ` + table + ` (` + colList + `) SELECT ` + colList + ` FROM restore_source.` + table); err != nil {
 			return rollback(err)
 		}
 	}
-	// Never revive runtime sessions or in-flight jobs from an old backup.
-	for _, table := range []string{"sessions", "login_attempts", "passkey_challenges", "telegram_action_tokens", "jobs", "ecs_create_tasks", "eip_replacements", "telegram_bot_state", "deliveries", "handoff_members"} {
+	for _, table := range optionalBackupTables {
+		if _, err := tx.Exec(`DELETE FROM ` + table); err != nil {
+			return rollback(err)
+		}
+		if colList := optionalColLists[table]; colList != "" {
+			if _, err := tx.Exec(`INSERT INTO ` + table + ` (` + colList + `) SELECT ` + colList + ` FROM restore_source.` + table); err != nil {
+				return rollback(err)
+			}
+		}
+	}
+	// Never revive sessions or an in-flight operation from an old backup.
+	for _, table := range []string{"sessions", "login_attempts", "passkey_challenges", "telegram_action_tokens", "jobs", "ecs_create_tasks", "telegram_bot_state"} {
 		if _, err := tx.Exec(`DELETE FROM ` + table); err != nil {
 			return rollback(err)
 		}
 	}
-
-	// Atomically re-encrypt all restored secrets from the backup key to this
-	// installation's persistent disk encryption key.
 	localKey := s.EncryptionKey()
-	if localKey != encryptionKey {
-		if err := reencryptRestoredSecrets(tx, encryptionKey, localKey); err != nil {
-			return rollback(err)
-		}
+	if err := rekeyRestoredSecrets(tx, encryptionKey, localKey); err != nil {
+		return rollback(err)
 	}
-
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit restore: %w", err)
 	}
@@ -164,152 +185,210 @@ func (s *Store) RestoreSnapshot(path string, encryptionKey [32]byte) error {
 	return nil
 }
 
-func tableColumnIntersection(srcDB, dstDB *sql.DB, table string) ([]string, error) {
-	readCols := func(db *sql.DB) ([]string, error) {
-		rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		var cols []string
-		for rows.Next() {
-			var cid int
-			var name, ctype string
-			var notnull, pk int
-			var dflt sql.NullString
-			if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-				return nil, err
-			}
-			cols = append(cols, name)
-		}
-		return cols, rows.Err()
-	}
-	srcCols, err := readCols(srcDB)
+func quoteSQLiteIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+func tableColumns(db *sql.DB, schema, table string) ([]string, error) {
+	query := `PRAGMA ` + quoteSQLiteIdentifier(schema) + `.table_info(` + quoteSQLiteIdentifier(table) + `)`
+	rows, err := db.Query(query)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("inspect columns for %s.%s: %w", schema, table, err)
 	}
-	dstCols, err := readCols(dstDB)
-	if err != nil {
-		return nil, err
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return nil, fmt.Errorf("scan columns for %s.%s: %w", schema, table, err)
+		}
+		cols = append(cols, name)
 	}
-	dstSet := make(map[string]bool, len(dstCols))
-	for _, col := range dstCols {
-		dstSet[col] = true
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate columns for %s.%s: %w", schema, table, err)
 	}
-	common := make([]string, 0, len(srcCols))
-	for _, col := range srcCols {
-		if dstSet[col] {
+	return cols, nil
+}
+
+func commonColumns(targetCols, sourceCols []string) []string {
+	sourceSet := make(map[string]struct{}, len(sourceCols))
+	for _, col := range sourceCols {
+		sourceSet[col] = struct{}{}
+	}
+	common := make([]string, 0, len(targetCols))
+	for _, col := range targetCols {
+		if _, ok := sourceSet[col]; ok {
 			common = append(common, col)
 		}
 	}
-	return common, nil
+	return common
 }
 
-func reencryptRestoredSecrets(tx *sql.Tx, fromKey, toKey [32]byte) error {
-	reencryptValue := func(val string) (string, bool, error) {
-		if val == "" || !strings.HasPrefix(val, "ENC1") {
-			return val, false, nil
-		}
-		plain, err := OpenSecretWithKey(val, fromKey)
-		if err != nil {
-			return "", false, err
-		}
-		sealed, err := SealWithKey(plain, toKey)
-		if err != nil {
-			return "", false, err
-		}
-		return sealed, true, nil
+func rekeySecret(value string, oldKey, newKey [32]byte) (string, error) {
+	if value == "" || !strings.HasPrefix(value, "ENC1") {
+		return value, nil
 	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "ENC1"))
+	if err != nil || len(raw) < 24 {
+		return "", fmt.Errorf("invalid encrypted value")
+	}
+	var nonce [24]byte
+	copy(nonce[:], raw[:24])
+	plain, ok := secretbox.Open(nil, raw[24:], &nonce, &oldKey)
+	if !ok {
+		return "", fmt.Errorf("unable to decrypt restored secret")
+	}
+	var newNonce [24]byte
+	if _, err := rand.Read(newNonce[:]); err != nil {
+		return "", err
+	}
+	ciphertext := secretbox.Seal(nil, plain, &newNonce, &newKey)
+	sealedRaw := append(newNonce[:], ciphertext...)
+	return "ENC1" + base64.StdEncoding.EncodeToString(sealedRaw), nil
+}
 
-	reencryptColumn := func(table, idCol, secretCol string) error {
-		rows, err := tx.Query(`SELECT ` + idCol + `,` + secretCol + ` FROM ` + table + ` WHERE ` + secretCol + ` LIKE 'ENC1%'`)
-		if err != nil {
-			return err
-		}
-		type item struct {
-			id  any
-			val string
-		}
-		var list []item
-		for rows.Next() {
-			var id any
-			var val string
-			if err := rows.Scan(&id, &val); err != nil {
-				rows.Close()
-				return err
-			}
-			list = append(list, item{id: id, val: val})
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-		for _, it := range list {
-			sealed, changed, err := reencryptValue(it.val)
-			if err != nil {
-				return fmt.Errorf("re-encrypt %s.%s: %w", table, secretCol, err)
-			}
-			if changed {
-				if _, err := tx.Exec(`UPDATE `+table+` SET `+secretCol+`=? WHERE `+idCol+`=?`, sealed, it.id); err != nil {
-					return err
-				}
-			}
-		}
+func rekeyRestoredSecrets(tx *sql.Tx, oldKey, newKey [32]byte) error {
+	if oldKey == newKey {
 		return nil
 	}
 
-	if err := reencryptColumn("accounts", "id", "access_key_secret"); err != nil {
-		return err
+	type idValue struct {
+		id    int64
+		value string
 	}
-	if err := reencryptColumn("passkey_credentials", "id", "credential_data"); err != nil {
-		return err
-	}
-	if err := reencryptColumn("traffic_probes", "id", "token_encrypted"); err != nil {
-		return err
-	}
-	if err := reencryptColumn("spot_templates", "id", "login_password"); err != nil {
-		return err
+	type keyValue struct {
+		key   string
+		value string
 	}
 
-	// Re-encrypt scalar secret settings.
-	if err := reencryptColumn("settings", "key", "value"); err != nil {
-		return err
+	// 1. accounts.access_key_secret
+	rows, err := tx.Query(`SELECT id, access_key_secret FROM accounts WHERE access_key_secret LIKE 'ENC1%'`)
+	if err != nil {
+		return fmt.Errorf("query restored account secrets: %w", err)
+	}
+	var accountRows []idValue
+	for rows.Next() {
+		var item idValue
+		if err := rows.Scan(&item.id, &item.value); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan restored account secret: %w", err)
+		}
+		accountRows = append(accountRows, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate restored account secrets: %w", err)
+	}
+	rows.Close()
+	for _, item := range accountRows {
+		rekeyed, err := rekeySecret(item.value, oldKey, newKey)
+		if err != nil {
+			return fmt.Errorf("rekey account %d secret: %w", item.id, err)
+		}
+		if _, err := tx.Exec(`UPDATE accounts SET access_key_secret=? WHERE id=?`, rekeyed, item.id); err != nil {
+			return fmt.Errorf("update rekeyed account %d secret: %w", item.id, err)
+		}
 	}
 
-	// Re-encrypt JSON map values inside settings.account_group_secrets.
-	var rawGroupSecrets string
-	err := tx.QueryRow(`SELECT value FROM settings WHERE key='account_group_secrets'`).Scan(&rawGroupSecrets)
-	if err == nil && strings.TrimSpace(rawGroupSecrets) != "" {
-		var secretMap map[string]string
-		if json.Unmarshal([]byte(rawGroupSecrets), &secretMap) == nil && len(secretMap) > 0 {
-			changed := false
-			for k, v := range secretMap {
-				sealed, c, err := reencryptValue(v)
-				if err != nil {
-					return fmt.Errorf("re-encrypt account_group_secrets[%s]: %w", k, err)
+	// 2. settings.value (direct ENC1 values)
+	rows, err = tx.Query(`SELECT key, value FROM settings WHERE value LIKE 'ENC1%'`)
+	if err != nil {
+		return fmt.Errorf("query restored secret settings: %w", err)
+	}
+	var settingRows []keyValue
+	for rows.Next() {
+		var item keyValue
+		if err := rows.Scan(&item.key, &item.value); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan restored secret setting: %w", err)
+		}
+		settingRows = append(settingRows, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate restored secret settings: %w", err)
+	}
+	rows.Close()
+	for _, item := range settingRows {
+		rekeyed, err := rekeySecret(item.value, oldKey, newKey)
+		if err != nil {
+			return fmt.Errorf("rekey setting %s: %w", item.key, err)
+		}
+		if _, err := tx.Exec(`UPDATE settings SET value=? WHERE key=?`, rekeyed, item.key); err != nil {
+			return fmt.Errorf("update rekeyed setting %s: %w", item.key, err)
+		}
+	}
+
+	// 3. settings.value for key = 'account_group_secrets'
+	var groupSecretsRaw string
+	err = tx.QueryRow(`SELECT value FROM settings WHERE key='account_group_secrets'`).Scan(&groupSecretsRaw)
+	if err != nil && err != sql.ErrNoRows {
+		return fmt.Errorf("read restored account_group_secrets: %w", err)
+	}
+	if err == nil && strings.TrimSpace(groupSecretsRaw) != "" {
+		var groupSecrets map[string]string
+		if unmarshalErr := json.Unmarshal([]byte(groupSecretsRaw), &groupSecrets); unmarshalErr != nil {
+			return fmt.Errorf("decode restored account_group_secrets: %w", unmarshalErr)
+		}
+		changed := false
+		for k, v := range groupSecrets {
+			if strings.HasPrefix(v, "ENC1") {
+				rekeyed, rekeyErr := rekeySecret(v, oldKey, newKey)
+				if rekeyErr != nil {
+					return fmt.Errorf("rekey group secret %s: %w", k, rekeyErr)
 				}
-				if c {
-					secretMap[k] = sealed
-					changed = true
-				}
+				groupSecrets[k] = rekeyed
+				changed = true
 			}
-			if changed {
-				encoded, err := json.Marshal(secretMap)
-				if err != nil {
-					return err
-				}
-				if _, err := tx.Exec(`UPDATE settings SET value=? WHERE key='account_group_secrets'`, string(encoded)); err != nil {
-					return err
-				}
+		}
+		if changed {
+			updatedRaw, marshalErr := json.Marshal(groupSecrets)
+			if marshalErr != nil {
+				return fmt.Errorf("encode rekeyed account_group_secrets: %w", marshalErr)
+			}
+			if _, execErr := tx.Exec(`UPDATE settings SET value=? WHERE key='account_group_secrets'`, string(updatedRaw)); execErr != nil {
+				return fmt.Errorf("update rekeyed account_group_secrets: %w", execErr)
 			}
 		}
 	}
+
+	// 4. passkey_credentials.credential_data
+	rows, err = tx.Query(`SELECT id, credential_data FROM passkey_credentials WHERE credential_data LIKE 'ENC1%'`)
+	if err != nil {
+		return fmt.Errorf("query restored passkey credentials: %w", err)
+	}
+	var passkeyRows []idValue
+	for rows.Next() {
+		var item idValue
+		if err := rows.Scan(&item.id, &item.value); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan restored passkey credential: %w", err)
+		}
+		passkeyRows = append(passkeyRows, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate restored passkey credentials: %w", err)
+	}
+	rows.Close()
+	for _, item := range passkeyRows {
+		rekeyed, err := rekeySecret(item.value, oldKey, newKey)
+		if err != nil {
+			return fmt.Errorf("rekey passkey credential %d: %w", item.id, err)
+		}
+		if _, err := tx.Exec(`UPDATE passkey_credentials SET credential_data=? WHERE id=?`, rekeyed, item.id); err != nil {
+			return fmt.Errorf("update rekeyed passkey credential %d: %w", item.id, err)
+		}
+	}
+
 	return nil
 }
 
 // BackupTables returns a copy for manifest and compatibility checks outside the
 // store package.
 func BackupTables() []string {
-	return append(append([]string(nil), backupTables...), optionalBackupTables...)
+	return append([]string(nil), backupTables...)
 }

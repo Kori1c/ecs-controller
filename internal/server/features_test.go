@@ -1,13 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,203 +15,371 @@ import (
 	"github.com/Kori1c/ecs-controller/internal/store"
 )
 
-type featureStubCloud struct {
+type losslessFakeCloud struct {
 	cloud.Client
-	rebooted  bool
-	bandwidth int
-	vncURL    string
+	profile     *app.EIPProfile
+	allocCount  int
+	addedCBWP   []string
+	removedCBWP []string
+	associated  []string
+	released    []string
 }
 
-func (f *featureStubCloud) StopInstanceWithOptions(ctx context.Context, region, instanceID, mode string, forceStop bool) error {
+func (f *losslessFakeCloud) InspectEIPProfile(context.Context, string, string) (*app.EIPProfile, error) {
+	return f.profile, nil
+}
+func (f *losslessFakeCloud) AllocateEIPWithProfile(_ context.Context, opts cloud.EIPAllocateOptions) (string, string, error) {
+	f.allocCount++
+	if f.allocCount == 1 {
+		return "eip-new-1", "47.242.88.2", nil
+	}
+	return "eip-new-2", "47.242.88.3", nil
+}
+func (f *losslessFakeCloud) AddCommonBandwidthPackageIP(_ context.Context, _ string, pkgID, allocID string) error {
+	f.addedCBWP = append(f.addedCBWP, pkgID+":"+allocID)
 	return nil
 }
-func (f *featureStubCloud) RebootInstance(ctx context.Context, region, instanceID string, forceStop bool) error {
-	f.rebooted = true
+func (f *losslessFakeCloud) RemoveCommonBandwidthPackageIP(_ context.Context, _ string, pkgID, allocID string) error {
+	f.removedCBWP = append(f.removedCBWP, pkgID+":"+allocID)
 	return nil
 }
-func (f *featureStubCloud) ModifyBandwidth(ctx context.Context, region, instanceID, publicIPMode, eipAllocID string, bandwidth int) error {
-	f.bandwidth = bandwidth
+func (f *losslessFakeCloud) AssociateEIP(_ context.Context, _ string, allocID, _ string) error {
+	f.associated = append(f.associated, allocID)
 	return nil
 }
-func (f *featureStubCloud) DescribeInstanceVncURL(ctx context.Context, region, instanceID string) (string, error) {
-	return f.vncURL, nil
-}
-func (f *featureStubCloud) BlockSecurityGroupEgress(ctx context.Context, region, sgID string) error {
+func (f *losslessFakeCloud) UnassociateEIP(context.Context, string, string) error { return nil }
+func (f *losslessFakeCloud) ReleaseEIP(_ context.Context, _ string, allocID string) error {
+	f.released = append(f.released, allocID)
 	return nil
 }
-func (f *featureStubCloud) UnblockSecurityGroupEgress(ctx context.Context, region, sgID string) error {
+func (f *losslessFakeCloud) DescribeRegions(context.Context) ([]map[string]any, error) { return nil, nil }
+func (f *losslessFakeCloud) DescribeZones(context.Context, string) ([]map[string]any, error) {
+	return nil, nil
+}
+func (f *losslessFakeCloud) DescribeInstances(context.Context, string) ([]cloud.Instance, error) {
+	return nil, nil
+}
+func (f *losslessFakeCloud) DescribeInstance(context.Context, string, string) (*cloud.Instance, error) {
+	return &cloud.Instance{Status: "Running"}, nil
+}
+func (f *losslessFakeCloud) StartInstance(context.Context, string, string) error { return nil }
+func (f *losslessFakeCloud) StopInstance(context.Context, string, string, string) error { return nil }
+func (f *losslessFakeCloud) DeleteInstance(context.Context, string, string) error { return nil }
+func (f *losslessFakeCloud) RunInstances(context.Context, cloud.RunRequest) (cloud.RunResult, error) {
+	return cloud.RunResult{}, nil
+}
+func (f *losslessFakeCloud) AllocateEIP(context.Context, string) (string, string, error) {
+	return "", "", nil
+}
+func (f *losslessFakeCloud) PrepareNetwork(context.Context, string, string, string, string) (string, string, string, error) {
+	return "", "", "", nil
+}
+func (f *losslessFakeCloud) CleanupNetwork(context.Context, string, string, string, string) error {
 	return nil
 }
-func (f *featureStubCloud) WaitEIPStatus(ctx context.Context, region, allocID, targetStatus string, timeout time.Duration) error {
-	return nil
+func (f *losslessFakeCloud) GetTraffic(context.Context, string) (float64, error) { return 0, nil }
+func (f *losslessFakeCloud) GetOutboundTrafficDelta(context.Context, string, string, string, int64, int64) (float64, int64, int, string, error) {
+	return 0, 0, 0, "", nil
 }
-func (f *featureStubCloud) WaitInstanceReady(ctx context.Context, region, instanceID string, timeout time.Duration) error {
-	return nil
+func (f *losslessFakeCloud) GetBilling(context.Context, string, string, string) (float64, float64, string, error) {
+	return 0, 0, "", nil
 }
 
-func TestTrustedProxyRemoteIPAndLogoURLValidation(t *testing.T) {
-	st, err := store.Open(t.TempDir())
-	if err != nil {
+func loginTestServer(t *testing.T, st *store.Store, client cloud.Client) (*httptest.Server, *http.Client, string) {
+	t.Helper()
+	if err := st.SetAdminPassword("admin1234"); err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
-	srv := New(st, t.TempDir(), "", "tok", nil)
-
-	// Untrusted public peer cannot spoof X-Forwarded-For
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "198.51.100.10:12345"
-	req.Header.Set("X-Forwarded-For", "203.0.113.4")
-	if got := srv.remoteIP(req); got != "198.51.100.10" {
-		t.Fatalf("untrusted proxy spoofed IP: got %q", got)
-	}
-
-	// Trusted loopback proxy honors X-Forwarded-For
-	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
-	req2.RemoteAddr = "127.0.0.1:12345"
-	req2.Header.Set("X-Forwarded-For", "203.0.113.5, 127.0.0.1")
-	if got := srv.remoteIP(req2); got != "203.0.113.5" {
-		t.Fatalf("trusted proxy should honor XFF: got %q", got)
-	}
-
-	if validBrandLogoURL("javascript:alert(1)") || validBrandLogoURL("http://evil.example/x.png") || validBrandLogoURL("static/../etc/passwd") {
-		t.Fatal("unsafe brand logo URLs must be rejected")
-	}
-	if !validBrandLogoURL("https://example.com/logo.png") || !validBrandLogoURL("index.php?action=brand_logo&v=1") || !validBrandLogoURL("") {
-		t.Fatal("valid brand logo URLs should be allowed")
-	}
-}
-
-func TestNewFeatureEndpointsEndToEnd(t *testing.T) {
-	st, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-
-	stub := &featureStubCloud{vncURL: "https://g.alicdn.com/aliyun/ecs-console-vnc2/index.html?x=1"}
-	srv := New(st, t.TempDir(), "", "setup-tok", stub)
-	httpSrv := httptest.NewServer(srv.Handler())
-	defer httpSrv.Close()
-
+	srv := New(st, t.TempDir(), "", "setup-token", client)
+	hs := httptest.NewServer(srv.Handler())
 	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar}
-
-	resp := postJSON(t, client, httpSrv.URL+"/index.php?action=setup", map[string]any{"admin_password": "password123", "traffic_threshold": 95}, map[string]string{"X-Setup-Token": "setup-tok"})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("setup status=%d", resp.StatusCode)
+	hc := &http.Client{Jar: jar}
+	resp, err := hc.Post(hs.URL+"/index.php?action=login", "application/json", bytes.NewBufferString(`{"password":"admin1234"}`))
+	if err != nil {
+		t.Fatal(err)
 	}
+	resp.Body.Close()
 	csrf := resp.Header.Get("X-CSRF-Token")
-	resp.Body.Close()
+	if csrf == "" {
+		t.Fatal("missing csrf token")
+	}
+	return hs, hc, csrf
+}
 
-	_ = st.SaveGroups([]app.AccountGroup{{AccessKeyID: "LTAI-F", AccessKeySecret: "sec", RegionID: "cn-hongkong", MaxTraffic: 200, Remark: "HK"}})
-	groups, _ := st.LoadGroups()
+func postAuthedJSON(t *testing.T, hc *http.Client, url, csrf string, payload any) (int, map[string]any) {
+	t.Helper()
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if csrf != "" {
+		req.Header.Set("X-CSRF-Token", csrf)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func TestLosslessEIPSwapKeepOldAndRollback(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
 	_ = st.UpsertAccount(app.Account{
-		AccessKeyID: "LTAI-F", AccessKeySecret: "sec", RegionID: "cn-hongkong",
-		InstanceID: "i-feat-1", InstanceName: "hk-node", GroupKey: groups[0].GroupKey,
-		MaxTraffic: 200, PublicIP: "203.0.113.1", PublicIPMode: "eip", EIPAllocationID: "eip-1",
-		InstanceStatus: "Running", CloudPresence: "present",
+		AccessKeyID:       "ak",
+		AccessKeySecret:   "sk",
+		RegionID:          "cn-hongkong",
+		GroupKey:          "g1",
+		InstanceID:        "i-1",
+		InstanceStatus:    "Running",
+		MaxTraffic:        200,
+		PublicIPMode:      "eip",
+		EIPAllocationID:   "eip-old",
+		EIPAddress:        "47.242.88.1",
+		PublicIP:          "47.242.88.1",
+		EIPManaged:        true,
+		InternetBandwidth: 200,
 	})
-	accs, _ := st.LoadAccounts(false)
-	accID := accs[0].ID
 
-	// 1. Version info & overview charts
-	resp, err = client.Get(httpSrv.URL + "/index.php?action=version_info")
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("version_info failed: %v", err)
+	fc := &losslessFakeCloud{
+		profile: &app.EIPProfile{
+			AllocationID:       "eip-old",
+			IPAddress:          "47.242.88.1",
+			RegionID:           "cn-hongkong",
+			ISP:                "BGP",
+			Bandwidth:          200,
+			BandwidthPackageID: "cbwp-1",
+		},
 	}
-	resp.Body.Close()
+	hs, hc, csrf := loginTestServer(t, st, fc)
+	defer hs.Close()
 
-	resp, err = client.Get(httpSrv.URL + "/index.php?action=get_overview_charts")
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("get_overview_charts failed: %v", err)
+	code, body := postAuthedJSON(t, hc, hs.URL+"/index.php?action=replace_instance_ip", csrf, map[string]any{
+		"accountId": 1,
+		"keepOld":   true,
+	})
+	if code != 200 || body["success"] != true {
+		t.Fatalf("replace_instance_ip code=%d body=%#v", code, body)
 	}
-	resp.Body.Close()
-
-	// 2. Probe install script + token + report
-	resp, err = client.Get(httpSrv.URL + "/probe/install.sh")
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("probe install.sh failed: %v", err)
-	}
-	scriptBody, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if !strings.Contains(string(scriptBody), "ecs-traffic-probe") {
-		t.Fatal("install.sh missing probe content")
+	if len(fc.released) != 0 || len(fc.addedCBWP) != 1 || fc.addedCBWP[0] != "cbwp-1:eip-new-1" {
+		t.Fatalf("expected old EIP kept & new EIP added to CBWP: released=%v added=%v", fc.released, fc.addedCBWP)
 	}
 
-	resp = postJSON(t, client, httpSrv.URL+"/index.php?action=create_probe_token", map[string]any{"accountId": accID}, map[string]string{"X-CSRF-Token": csrf})
-	var probeResp map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&probeResp)
-	resp.Body.Close()
-	probeData, _ := probeResp["data"].(map[string]any)
-	probeToken, _ := probeData["token"].(string)
-	if probeToken == "" {
-		t.Fatalf("expected probe token, got %+v", probeResp)
+	code, body = postAuthedJSON(t, hc, hs.URL+"/index.php?action=rollback_eip_swap", csrf, map[string]any{"accountId": 1})
+	if code != 200 || body["success"] != true {
+		t.Fatalf("rollback_eip_swap code=%d body=%#v", code, body)
+	}
+	if len(fc.released) != 1 || fc.released[0] != "eip-new-1" {
+		t.Fatalf("expected new EIP released after rollback, got %v", fc.released)
+	}
+	acc, err := st.Account(1, false)
+	if err != nil || acc.PublicIP != "47.242.88.1" || acc.EIPAllocationID != "eip-old" {
+		t.Fatalf("expected account reverted to old EIP, got %+v err=%v", acc, err)
+	}
+}
+
+func TestAPIKeysAndWidgetSummaryEndpoint(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_ = st.UpsertAccount(app.Account{
+		AccessKeyID:    "ak",
+		RegionID:       "cn-hongkong",
+		GroupKey:       "g1",
+		InstanceID:     "i-w1",
+		InstanceStatus: "Running",
+		MaxTraffic:     200,
+		TrafficUsed:    50,
+		PublicIP:       "47.242.99.1",
+	})
+
+	hs, hc, csrf := loginTestServer(t, st, nil)
+	defer hs.Close()
+
+	code, res := postAuthedJSON(t, hc, hs.URL+"/index.php?action=create_api_key", csrf, map[string]any{"name": "widget-1"})
+	if code != 200 || res["success"] != true {
+		t.Fatalf("create_api_key code=%d res=%#v", code, res)
+	}
+	token, _ := res["token"].(string)
+	if token == "" {
+		t.Fatal("missing generated api key token")
 	}
 
-	reportResp := postJSON(t, &http.Client{}, httpSrv.URL+"/api/probe/report", map[string]any{
-		"iface": "eth0", "hostname": "hk1", "source": "procfs", "tx_bytes": 5 * 1024 * 1024 * 1024, "rx_bytes": 1024, "rate_bps": 800000,
-	}, map[string]string{"Authorization": "Bearer " + probeToken})
-	if reportResp.StatusCode != 200 {
-		body, _ := io.ReadAll(reportResp.Body)
-		t.Fatalf("probe report failed: %d %s", reportResp.StatusCode, body)
+	// Unauthenticated request fails.
+	unauthResp, err := http.Get(hs.URL + "/api/v1/widget/summary")
+	if err != nil {
+		t.Fatal(err)
 	}
-	reportResp.Body.Close()
-
-	// 3. Reboot, Modify Bandwidth, VNC
-	resp = postJSON(t, client, httpSrv.URL+"/index.php?action=reboot_instance", map[string]any{"accountId": accID}, map[string]string{"X-CSRF-Token": csrf})
-	if resp.StatusCode != 200 || !stub.rebooted {
-		t.Fatalf("reboot failed: status=%d rebooted=%v", resp.StatusCode, stub.rebooted)
-	}
-	resp.Body.Close()
-
-	resp = postJSON(t, client, httpSrv.URL+"/index.php?action=modify_bandwidth", map[string]any{"accountId": accID, "bandwidth": 200}, map[string]string{"X-CSRF-Token": csrf})
-	if resp.StatusCode != 200 || stub.bandwidth != 200 {
-		t.Fatalf("modify_bandwidth failed: status=%d bw=%d", resp.StatusCode, stub.bandwidth)
-	}
-	resp.Body.Close()
-
-	resp = postJSON(t, client, httpSrv.URL+"/index.php?action=get_vnc_url", map[string]any{"accountId": accID}, map[string]string{"X-CSRF-Token": csrf})
-	var vncResp map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&vncResp)
-	resp.Body.Close()
-	if vncResp["url"] != stub.vncURL {
-		t.Fatalf("unexpected vnc response: %+v", vncResp)
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without key, got %d", unauthResp.StatusCode)
 	}
 
-	// 4. API Keys & /api/v1/summary + scope check
-	resp = postJSON(t, client, httpSrv.URL+"/index.php?action=create_api_key", map[string]any{"name": "iOS", "scopes": "read"}, map[string]string{"X-CSRF-Token": csrf})
-	var keyResp map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&keyResp)
-	resp.Body.Close()
-	apiKey, _ := keyResp["key"].(string)
-	if apiKey == "" {
-		t.Fatalf("expected raw api key, got %+v", keyResp)
+	// Valid X-API-Key returns sanitized summary without IP unless requested.
+	req, _ := http.NewRequest(http.MethodGet, hs.URL+"/api/v1/widget/summary", nil)
+	req.Header.Set("X-API-Key", token)
+	widgetResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer widgetResp.Body.Close()
+	if widgetResp.StatusCode != http.StatusOK {
+		t.Fatalf("widget status=%d", widgetResp.StatusCode)
+	}
+	var payload map[string]any
+	_ = json.NewDecoder(widgetResp.Body).Decode(&payload)
+	instances := payload["instances"].([]any)
+	first := instances[0].(map[string]any)
+	if _, hasIP := first["publicIp"]; hasIP {
+		t.Fatal("publicIp must be omitted by default")
+	}
+}
+
+func TestRunWindowAndDNSBindingsAndTrafficWarningsValidation(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_ = st.UpsertAccount(app.Account{AccessKeyID: "ak", RegionID: "cn-hk", GroupKey: "g1", InstanceID: "i-1"})
+	hs, hc, csrf := loginTestServer(t, st, nil)
+	defer hs.Close()
+
+	code, _ := postAuthedJSON(t, hc, hs.URL+"/index.php?action=save_config", csrf, map[string]any{
+		"save_scope":        "settings",
+		"traffic_threshold": 90,
+		"traffic_warnings":  "60,92",
+	})
+	if code != 400 {
+		t.Fatalf("expected invalid traffic_warnings >= threshold to return 400, got %d", code)
 	}
 
-	reqV1, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/v1/summary", nil)
-	reqV1.Header.Set("Authorization", "Bearer "+apiKey)
-	respV1, err := (&http.Client{}).Do(reqV1)
-	if err != nil || respV1.StatusCode != 200 {
-		t.Fatalf("v1 summary failed: %v", err)
+	code, _ = postAuthedJSON(t, hc, hs.URL+"/index.php?action=save_instance_window", csrf, map[string]any{
+		"accountId":  1,
+		"enabled":    true,
+		"dailyStart": "20:00",
+		"dailyEnd":   "06:00",
+		"monthDays":  "1-15,31",
+	})
+	if code != 200 {
+		t.Fatalf("save_instance_window failed with %d", code)
 	}
-	respV1.Body.Close()
 
-	// Read-only key cannot call control endpoint
-	respCtrl := postJSON(t, &http.Client{}, httpSrv.URL+"/api/v1/instances/1/action", map[string]any{"action": "stop"}, map[string]string{"Authorization": "Bearer " + apiKey})
-	if respCtrl.StatusCode != http.StatusForbidden {
-		t.Fatalf("read-only key should get 403 on control action, got %d", respCtrl.StatusCode)
+	code, bindRes := postAuthedJSON(t, hc, hs.URL+"/index.php?action=save_dns_binding", csrf, map[string]any{
+		"accountId": 1,
+		"hostname":  "@",
+	})
+	if code != 200 || bindRes["success"] != true {
+		t.Fatalf("save_dns_binding code=%d res=%#v", code, bindRes)
 	}
-	respCtrl.Body.Close()
+}
 
-	// 5. Sessions list
-	resp, err = client.Get(httpSrv.URL + "/index.php?action=get_sessions")
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("get_sessions failed: %v", err)
+func TestStatusFreshnessAndPoolHistoryEndpoint(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	var sessResp map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&sessResp)
-	resp.Body.Close()
-	if list, ok := sessResp["data"].([]any); !ok || len(list) != 1 {
-		t.Fatalf("expected 1 active session, got %+v", sessResp)
+	defer st.Close()
+
+	now := time.Now()
+	oldest := now.Add(-15 * time.Minute).Unix()
+	newer := now.Add(-2 * time.Minute).Unix()
+
+	_ = st.UpsertAccount(app.Account{
+		AccessKeyID:    "ak-1",
+		RegionID:       "cn-hongkong",
+		GroupKey:       "pool-a",
+		InstanceID:     "i-pa1",
+		InstanceStatus: "Stopped",
+		StoppedMode:    "StopCharging",
+		UpdatedAt:      oldest,
+		MaxTraffic:     200,
+		TrafficUsed:    80,
+	})
+	_ = st.UpsertAccount(app.Account{
+		AccessKeyID:    "ak-2",
+		RegionID:       "ap-southeast-1",
+		GroupKey:       "pool-b",
+		InstanceID:     "i-pb1",
+		InstanceStatus: "Running",
+		UpdatedAt:      newer,
+		MaxTraffic:     200,
+		TrafficUsed:    40,
+	})
+	_ = st.AddTrafficHistory(1, 70, now.AddDate(0, 0, -1))
+	_ = st.AddTrafficHistory(1, 80, now)
+	_ = st.AddTrafficHistory(2, 35, now.AddDate(0, 0, -1))
+	_ = st.AddTrafficHistory(2, 40, now)
+
+	hs, hc, _ := loginTestServer(t, st, nil)
+	defer hs.Close()
+
+	resp, err := hc.Get(hs.URL + "/index.php?action=get_status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var statusBody map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&statusBody); err != nil {
+		t.Fatal(err)
+	}
+	if int64(statusBody["oldest_sample_at"].(float64)) != oldest {
+		t.Fatalf("expected oldest_sample_at=%d, got %v", oldest, statusBody["oldest_sample_at"])
+	}
+	rows := statusBody["data"].([]any)
+	var first map[string]any
+	for _, raw := range rows {
+		m := raw.(map[string]any)
+		if m["instanceId"] == "i-pa1" {
+			first = m
+			break
+		}
+	}
+	if first == nil || first["stoppedMode"] != "StopCharging" || int64(first["updatedAt"].(float64)) != oldest {
+		t.Fatalf("expected i-pa1 stoppedMode=StopCharging and updatedAt=%d, got %#v", oldest, first)
+	}
+
+	// Aggregated history across all pools.
+	hResp, err := hc.Get(hs.URL + "/index.php?action=get_history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hResp.Body.Close()
+	var hBody map[string]any
+	if err := json.NewDecoder(hResp.Body).Decode(&hBody); err != nil {
+		t.Fatal(err)
+	}
+	hData := hBody["data"].(map[string]any)
+	if hData["today_has_data"] != true || hData["today_outbound"].(float64) != 15 {
+		t.Fatalf("expected aggregated today_outbound=15, got %#v", hData)
+	}
+	if len(hData["history_7d"].([]any)) != 2 {
+		t.Fatalf("expected 2 points in history_7d, got %#v", hData["history_7d"])
+	}
+
+	// Filtered history for pool-a only.
+	pResp, err := hc.Get(hs.URL + "/index.php?action=get_history&groupKey=pool-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pResp.Body.Close()
+	var pBody map[string]any
+	if err := json.NewDecoder(pResp.Body).Decode(&pBody); err != nil {
+		t.Fatal(err)
+	}
+	pData := pBody["data"].(map[string]any)
+	if pData["today_outbound"].(float64) != 10 {
+		t.Fatalf("expected pool-a today_outbound=10, got %#v", pData)
 	}
 }

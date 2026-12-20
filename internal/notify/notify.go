@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/smtp"
@@ -19,6 +18,9 @@ import (
 	"golang.org/x/net/proxy"
 )
 
+// TelegramClient is the small subset of the Bot API used by notifications and
+// the optional control worker. Keeping the transport injectable makes polling
+// testable without contacting Telegram.
 type TelegramClient struct {
 	Token      string
 	BaseURL    string
@@ -33,7 +35,7 @@ type TelegramResponse struct {
 
 func NewTelegramClient(token, proxyType, customURL, proxyHost, proxyPort, proxyUser, proxyPass string) (*TelegramClient, error) {
 	token = strings.TrimSpace(token)
-	if token == "" {
+	if strings.TrimSpace(token) == "" {
 		return nil, fmt.Errorf("Telegram token 不能为空")
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
@@ -42,18 +44,16 @@ func NewTelegramClient(token, proxyType, customURL, proxyHost, proxyPort, proxyU
 		return &TelegramClient{Token: token, BaseURL: base, HTTPClient: client}, nil
 	}
 	if proxyType == "socks5" && proxyHost != "" && proxyPort != "" {
-		dialer, err := proxy.SOCKS5("tcp", net.JoinHostPort(proxyHost, proxyPort), auth(proxyUser, proxyPass), &net.Dialer{Timeout: 15 * time.Second})
+		dialer, err := proxy.SOCKS5("tcp", net.JoinHostPort(proxyHost, proxyPort), auth(proxyUser, proxyPass), proxy.Direct)
 		if err != nil {
 			return nil, err
 		}
-		client.Transport = &http.Transport{
-			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				if cd, ok := dialer.(proxy.ContextDialer); ok {
-					return cd.DialContext(ctx, network, address)
-				}
-				return dialer.Dial(network, address)
-			},
-		}
+		client.Transport = &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if cd, ok := dialer.(proxy.ContextDialer); ok {
+				return cd.DialContext(ctx, network, address)
+			}
+			return dialer.Dial(network, address)
+		}}
 	}
 	return &TelegramClient{Token: token, BaseURL: "https://api.telegram.org", HTTPClient: client}, nil
 }
@@ -206,15 +206,7 @@ func Telegram(ctx context.Context, token, chatID, message string) error {
 	return client.SendMessage(ctx, chatID, message, nil)
 }
 
-func sanitizeMailHeader(v string) string {
-	return strings.NewReplacer("\r", "", "\n", "").Replace(strings.TrimSpace(v))
-}
-
-// Email sends a UTF-8 email while strictly honoring ctx timeouts/cancellation
-// to prevent hung SMTP connections from leaking worker goroutines.
 func Email(ctx context.Context, host string, port int, username, password, from, to, subject, body, secure string) error {
-	host = strings.TrimSpace(host)
-	to = sanitizeMailHeader(to)
 	if host == "" || to == "" {
 		return fmt.Errorf("SMTP host/收件人不能为空")
 	}
@@ -224,43 +216,36 @@ func Email(ctx context.Context, host string, port int, username, password, from,
 	if from == "" {
 		from = username
 	}
-	from = sanitizeMailHeader(from)
-	encodedSubject := mime.QEncoding.Encode("utf-8", sanitizeMailHeader(subject))
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	msg := []byte(
-		"From: " + from + "\r\n" +
-			"To: " + to + "\r\n" +
-			"Subject: " + encodedSubject + "\r\n" +
-			"MIME-Version: 1.0\r\n" +
-			"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
-			body + "\r\n",
-	)
-
+	if strings.ContainsAny(from, "\r\n") || strings.ContainsAny(to, "\r\n") || strings.ContainsAny(subject, "\r\n") {
+		return fmt.Errorf("邮件头字段不能包含换行符")
+	}
 	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
+		deadline, _ = ctx.Deadline()
 	}
 
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	msg := []byte("From: " + from + "\r\nTo: " + to + "\r\nSubject: " + subject + "\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + body + "\r\n")
+	tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	netDialer := &net.Dialer{Timeout: 15 * time.Second}
-	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+
 	var conn net.Conn
 	var err error
-	secureMode := strings.ToLower(strings.TrimSpace(secure))
-	if secureMode == "ssl" {
-		tlsDialer := &tls.Dialer{NetDialer: netDialer, Config: tlsConfig}
-		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
+	if secure == "ssl" {
+		conn, err = (&tls.Dialer{NetDialer: netDialer, Config: tlsCfg}).DialContext(ctx, "tcp", addr)
 	} else {
 		conn, err = netDialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
 		return err
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
-	}
+	_ = conn.SetDeadline(deadline)
 
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
@@ -269,34 +254,32 @@ func Email(ctx context.Context, host string, port int, username, password, from,
 	}
 	defer client.Close()
 
-	if secureMode != "ssl" && secureMode != "none" {
+	if secure != "ssl" {
 		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(tlsConfig); err != nil {
+			if err = client.StartTLS(tlsCfg); err != nil {
 				return err
 			}
 		}
 	}
-	if username != "" || password != "" {
-		if ok, _ := client.Extension("AUTH"); ok {
-			if err := client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
-				return err
-			}
+	if username != "" {
+		if err = client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
+			return err
 		}
 	}
-	if err := client.Mail(from); err != nil {
+	if err = client.Mail(from); err != nil {
 		return err
 	}
-	if err := client.Rcpt(to); err != nil {
+	if err = client.Rcpt(to); err != nil {
 		return err
 	}
 	w, err := client.Data()
 	if err != nil {
 		return err
 	}
-	if _, err := w.Write(msg); err != nil {
+	if _, err = w.Write(msg); err != nil {
 		return err
 	}
-	if err := w.Close(); err != nil {
+	if err = w.Close(); err != nil {
 		return err
 	}
 	return client.Quit()
@@ -307,111 +290,4 @@ func methodOrDefault(method string) string {
 		return http.MethodPost
 	}
 	return strings.ToUpper(method)
-}
-
-// NormalizeBarkEndpoint extracts a clean server base URL and device key,
-// handling cases where a user pastes "https://api.day.app/<key>" or ".../push".
-func NormalizeBarkEndpoint(rawURL, rawKey string) (string, string) {
-	server := strings.TrimSpace(rawURL)
-	key := strings.TrimSpace(rawKey)
-	if server == "" {
-		server = "https://api.day.app"
-	}
-	if !strings.HasPrefix(strings.ToLower(server), "http://") && !strings.HasPrefix(strings.ToLower(server), "https://") {
-		server = "https://" + server
-	}
-	server = strings.TrimRight(server, "/")
-	if strings.HasSuffix(strings.ToLower(server), "/push") {
-		server = strings.TrimRight(server[:len(server)-5], "/")
-	}
-	if key == "" {
-		if parsed, err := url.Parse(server); err == nil {
-			path := strings.Trim(parsed.Path, "/")
-			if path != "" && !strings.Contains(path, "/") && !strings.EqualFold(path, "push") {
-				key = path
-				parsed.Path = ""
-				server = strings.TrimRight(parsed.String(), "/")
-			}
-		}
-	}
-	return server, key
-}
-
-func redactSecrets(msg string, secrets ...string) string {
-	for _, s := range secrets {
-		s = strings.TrimSpace(s)
-		if len(s) >= 3 {
-			msg = strings.ReplaceAll(msg, s, "***")
-		}
-	}
-	return msg
-}
-
-func Bark(ctx context.Context, serverURL, deviceKey, group, sound, basicUser, basicPass, title, body string) error {
-	baseURL, key := NormalizeBarkEndpoint(serverURL, deviceKey)
-	if parsedURL, uErr := url.Parse(baseURL); uErr == nil && parsedURL.User != nil {
-		if strings.TrimSpace(basicUser) == "" {
-			basicUser = parsedURL.User.Username()
-		}
-		if basicPass == "" {
-			if pw, ok := parsedURL.User.Password(); ok {
-				basicPass = pw
-			}
-		}
-		parsedURL.User = nil
-		baseURL = strings.TrimRight(parsedURL.String(), "/")
-	}
-	if key == "" {
-		return fmt.Errorf("Bark Device Key 不能为空")
-	}
-	if strings.TrimSpace(group) == "" {
-		group = "ECS控制台"
-	}
-	payload := map[string]any{
-		"device_key": key,
-		"title":      title,
-		"body":       body,
-		"group":      strings.TrimSpace(group),
-	}
-	if strings.TrimSpace(sound) != "" {
-		payload["sound"] = strings.TrimSpace(sound)
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/push", bytes.NewReader(raw))
-	if err != nil {
-		return fmt.Errorf("构建 Bark 请求失败: %s", redactSecrets(err.Error(), key, basicPass))
-	}
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	if strings.TrimSpace(basicUser) != "" || basicPass != "" {
-		req.SetBasicAuth(strings.TrimSpace(basicUser), basicPass)
-	}
-	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
-	if err != nil {
-		return fmt.Errorf("请求 Bark 服务失败: %s", redactSecrets(err.Error(), key, basicPass))
-	}
-	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	var parsed struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	}
-	hasJSON := json.Unmarshal(respBytes, &parsed) == nil
-	if resp.StatusCode >= 400 {
-		detail := strings.TrimSpace(parsed.Message)
-		if detail == "" {
-			detail = fmt.Sprintf("HTTP %d", resp.StatusCode)
-		}
-		return fmt.Errorf("Bark 返回错误: %s", redactSecrets(detail, key, basicPass))
-	}
-	if hasJSON && parsed.Code != 0 && parsed.Code != 200 {
-		detail := strings.TrimSpace(parsed.Message)
-		if detail == "" {
-			detail = fmt.Sprintf("code=%d", parsed.Code)
-		}
-		return fmt.Errorf("Bark 推送被拒绝: %s", redactSecrets(detail, key, basicPass))
-	}
-	return nil
 }

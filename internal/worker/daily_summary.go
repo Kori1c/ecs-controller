@@ -55,8 +55,13 @@ func (w *Worker) runDailyTrafficSummary(ctx context.Context, now time.Time) {
 }
 
 func hasConfiguredNotificationChannel(cfg notify.EventConfig) bool {
+	if cfg.BarkEnabled {
+		if _, key := notify.NormalizeBarkEndpoint(cfg.BarkServerURL, cfg.BarkDeviceKey); key != "" {
+			return true
+		}
+	}
 	return (cfg.EmailEnabled && cfg.Email != "" && cfg.SMTPHost != "") ||
-		(cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "") ||
+		(cfg.TelegramEnabled && cfg.TelegramToken != "" && len(notify.SplitChatIDs(cfg.TelegramChatID)) > 0) ||
 		(cfg.WebhookEnabled && cfg.WebhookURL != "")
 }
 
@@ -83,7 +88,15 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 			cmsLines = append(cmsLines, fmt.Sprintf("- %s：数据不可用", accountLabel(account)))
 			continue
 		}
-		client := w.clientForAccount(account)
+		client := w.Cloud
+		if w.CloudFactory != nil {
+			client = w.CloudFactory(app.AccountGroup{
+				AccessKeyID:     account.AccessKeyID,
+				AccessKeySecret: account.AccessKeySecret,
+				RegionID:        account.RegionID,
+				SiteType:        account.SiteType,
+			})
+		}
 		if dailyClient, ok := client.(cloud.DailyTrafficClient); ok {
 			bytes, points, err := dailyClient.GetInstanceDailyTraffic(
 				ctx,
@@ -123,19 +136,7 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 	}
 
 	cdtLines := make([]string, 0, len(groups))
-	billingLines := make([]string, 0, len(groups))
-	cycle := app.BillingNow(time.Now()).Format("2006-01")
-	enableBilling := w.Store.GetSetting("enable_billing", "0") == "1"
-
-	seen := map[string]bool{}
-	billed := map[string]bool{}
 	for _, group := range groups {
-		if id := group.PoolID(); id != "" && seen[id] {
-			continue
-		} else {
-			seen[id] = true
-		}
-		group.MaxTraffic = w.Store.PoolLimit(app.Account{GroupKey: group.GroupKey, MaxTraffic: group.MaxTraffic})
 		client := w.Cloud
 		if w.CloudFactory != nil {
 			client = w.CloudFactory(group)
@@ -149,37 +150,13 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 		if trafficErr != nil {
 			complete = false
 			cdtLines = append(cdtLines, fmt.Sprintf("- %s：数据不可用", groupLabel(group)))
-		} else if group.MaxTraffic > 0 {
+			continue
+		}
+		if group.MaxTraffic > 0 {
 			cdtLines = append(cdtLines, fmt.Sprintf("- %s：%.2f GB/%g GB", groupLabel(group), traffic, group.MaxTraffic))
 		} else {
 			complete = false
 			cdtLines = append(cdtLines, fmt.Sprintf("- %s：%.2f GB/额度未设置", groupLabel(group), traffic))
-		}
-
-		if enableBilling {
-			scopeKey := group.AccessKeyID + "|" + group.SiteType
-			identity := group.Owner
-			if identity == "" {
-				identity = scopeKey
-			}
-			if billed[identity] {
-				continue
-			}
-			billed[identity] = true
-			balStr, costStr := "--", "--"
-			currency := map[bool]string{true: "USD", false: "CNY"}[group.SiteType == "international"]
-			if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "balance", "", 24*time.Hour); ok {
-				balStr = fmt.Sprintf("%.2f", numberValue(cached["balance"]))
-				if c := stringValue(cached["currency"]); c != "" {
-					currency = c
-				}
-			}
-			if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "bill_overview", cycle, 24*time.Hour); ok {
-				costStr = fmt.Sprintf("%.2f", numberValue(cached["monthly_cost"]))
-			}
-			if balStr != "--" || costStr != "--" {
-				billingLines = append(billingLines, fmt.Sprintf("- %s：余额 %s %s / 本月消费 %s %s", groupLabel(group), balStr, currency, costStr, currency))
-			}
 		}
 	}
 	if len(cdtLines) == 0 {
@@ -190,7 +167,7 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 	if !complete {
 		status = "不完整"
 	}
-	sections := []string{
+	text := strings.Join([]string{
 		fmt.Sprintf("昨日流量摘要（%s）", reportDay.Format("2006-01-02")),
 		"",
 		"CMS 实例昨日消耗流量：",
@@ -198,12 +175,9 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 		"",
 		"CDT 账号流量已使用：",
 		strings.Join(cdtLines, "\n"),
-	}
-	if len(billingLines) > 0 {
-		sections = append(sections, "", "账户余额与本月消费：", strings.Join(billingLines, "\n"))
-	}
-	sections = append(sections, "", "数据状态："+status)
-	text := strings.Join(sections, "\n")
+		"",
+		"数据状态：" + status,
+	}, "\n")
 	return notify.Event{
 		Title:   "每日流量摘要",
 		Summary: fmt.Sprintf("昨日流量摘要（%s）", reportDay.Format("2006-01-02")),

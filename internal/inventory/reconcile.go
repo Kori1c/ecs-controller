@@ -86,17 +86,13 @@ func SyncGroup(ctx context.Context, st *store.Store, group app.AccountGroup, cli
 		a := app.Account{
 			AccessKeyID: group.AccessKeyID, AccessKeySecret: group.AccessKeySecret,
 			RegionID: group.RegionID, InstanceID: instance.ID, MaxTraffic: group.MaxTraffic,
-			ScheduleEnabled: group.ScheduleEnabled, ScheduleMode: group.ScheduleMode,
-			ScheduleStartEnabled: group.ScheduleStartEnabled, ScheduleStopEnabled: group.ScheduleStopEnabled,
-			StartTime: group.StartTime, StopTime: group.StopTime,
-			ScheduleWeekdays: group.ScheduleWeekdays, StartCron: group.StartCron, StopCron: group.StopCron,
+			ScheduleEnabled: group.ScheduleEnabled, ScheduleStartEnabled: group.ScheduleStartEnabled,
+			ScheduleStopEnabled: group.ScheduleStopEnabled, StartTime: group.StartTime, StopTime: group.StopTime,
 			Remark: group.Remark, SiteType: group.SiteType, GroupKey: group.GroupKey,
 			InstanceName: instance.Name, InstanceType: instance.InstanceType,
-			InstanceChargeType: instance.InstanceChargeType, SpotStrategy: instance.SpotStrategy, SpotPriceLimit: instance.SpotPriceLimit,
 			InternetBandwidth: instance.InternetBandwidth, PublicIP: instance.PublicIP,
 			PublicIPMode: "ecs_public_ip", PrivateIP: instance.PrivateIP,
-			VPCID: instance.VPCID, VSwitchID: instance.VSwitchID, SecurityGroupID: instance.SecurityGroupID, ZoneID: instance.ZoneID,
-			CPU: instance.CPU, Memory: instance.Memory, OSName: instance.OSName, StoppedMode: instance.StoppedMode,
+			CPU: instance.CPU, Memory: instance.Memory, OSName: instance.OSName,
 			InstanceStatus: instance.Status, HealthStatus: "ok", UpdatedAt: now.Unix(),
 			LastSeenAt: now.Unix(), CloudPresence: "present",
 		}
@@ -118,24 +114,6 @@ func SyncGroup(ctx context.Context, st *store.Store, group app.AccountGroup, cli
 			a.ScheduleStopActive, a.ScheduleBlockedByTraffic = existing.ScheduleStopActive, existing.ScheduleBlockedByTraffic
 			a.TrafficAPIStatus, a.TrafficAPIMessage = existing.TrafficAPIStatus, existing.TrafficAPIMessage
 			a.ProtectionSuspended, a.ProtectionSuspendReason, a.ProtectionNotifiedAt = existing.ProtectionSuspended, existing.ProtectionSuspendReason, existing.ProtectionNotifiedAt
-			a.SoftBreakerState, a.SoftBreakerMeta = existing.SoftBreakerState, existing.SoftBreakerMeta
-			a.BalanceAlertedAt, a.BudgetAlertedAt = existing.BalanceAlertedAt, existing.BudgetAlertedAt
-			a.PreferredStopMode, a.SortOrder = existing.PreferredStopMode, existing.SortOrder
-			if a.StoppedMode == "" {
-				a.StoppedMode = existing.StoppedMode
-			}
-			if a.VPCID == "" {
-				a.VPCID = existing.VPCID
-			}
-			if a.VSwitchID == "" {
-				a.VSwitchID = existing.VSwitchID
-			}
-			if a.SecurityGroupID == "" {
-				a.SecurityGroupID = existing.SecurityGroupID
-			}
-			if a.ZoneID == "" {
-				a.ZoneID = existing.ZoneID
-			}
 			if existing.CloudPresence == "missing" || (existing.IsDeleted != 0 && existing.CloudPresence == "retired") {
 				result.Recovered++
 				a.TrafficAPIStatus = "unknown"
@@ -157,7 +135,7 @@ func SyncGroup(ctx context.Context, st *store.Store, group app.AccountGroup, cli
 				a.PublicIP = a.EIPAddress
 			}
 		}
-		if err := st.SaveInventory(a); err != nil {
+		if err := st.UpsertAccount(a); err != nil {
 			return result, err
 		}
 	}
@@ -287,9 +265,6 @@ func purgeIfGone(ctx context.Context, st *store.Store, account app.Account, grou
 		}
 		return false, fmt.Errorf("实例 %s 未出现在完整列表中但单实例查询仍返回存在，请稍后重试", account.InstanceID)
 	}
-	if st.GetSetting("dry_run", "0") == "1" || st.Paused(account.ID, now) {
-		return false, nil
-	}
 	removed, err := st.PurgeCloudMissing(account.AccessKeyID, account.RegionID, account.InstanceID)
 	if err != nil {
 		return false, err
@@ -297,20 +272,8 @@ func purgeIfGone(ctx context.Context, st *store.Store, account app.Account, grou
 	if !removed {
 		return false, nil
 	}
-	// If this instance had an enabled Spot auto-rebuild template and was NOT
-	// blocked by traffic protection, enqueue a rebuild job automatically.
-	if st.GetSetting("dry_run", "0") != "1" && !st.Paused(account.ID, now) && !account.ScheduleBlockedByTraffic && !account.AutoStartBlocked {
-		if tpl, tplErr := st.FindSpotTemplateForInstance(account.GroupKey, account.InstanceID, account.ID); tplErr == nil && tpl != nil && tpl.Enabled {
-			jobID := fmt.Sprintf("spot-rebuild-%d-%d", tpl.ID, now.UnixNano())
-			if err := st.EnqueueJob(jobID, "rebuild_spot", strconv.FormatInt(tpl.ID, 10), map[string]any{"templateId": tpl.ID, "oldAccountId": account.ID, "reason": "云端检测到抢占式实例被回收/消失"}); err != nil {
-				st.AddLog("warning", "抢占式实例重建任务入队失败: "+err.Error())
-			} else {
-				st.AddLog("info", "检测到抢占式实例消失，已加入自动重建队列: "+account.InstanceID)
-			}
-		}
-	}
 	st.AddLog("info", "已彻底清理云端不存在的实例记录: "+account.InstanceID)
-	if st.GetSetting("dry_run", "0") != "1" && !st.Paused(account.ID, now) && st.GetSetting("ddns_enabled", "0") == "1" {
+	if st.GetSetting("ddns_enabled", "0") == "1" {
 		jobID := fmt.Sprintf("inventory-ddns-%s-%d", account.InstanceID, now.UnixNano())
 		payload := map[string]any{"account": ddnsPayloadAccount(account), "before": ddnsPayloadAccounts(accounts)}
 		if enqueueErr := st.EnqueueJob(jobID, "delete_ddns", strconv.FormatInt(account.ID, 10), payload); enqueueErr != nil {
@@ -318,14 +281,6 @@ func purgeIfGone(ctx context.Context, st *store.Store, account app.Account, grou
 		}
 	}
 	return true, nil
-}
-
-func sameInstance(left, right app.Account) bool {
-	if left.RegionID != right.RegionID || left.InstanceID != right.InstanceID {
-		return false
-	}
-	return (left.GroupKey != "" && right.GroupKey != "" && left.GroupKey == right.GroupKey) ||
-		(left.AccessKeyID != "" && left.AccessKeyID == right.AccessKeyID)
 }
 
 func instanceKey(account app.Account) string {
@@ -353,11 +308,6 @@ func confirmMissing(ctx context.Context, client cloud.Client, region, instanceID
 	// A successful response is authoritative even if the instance was absent
 	// from the full list due to a provider-side list inconsistency.
 	return false, nil
-}
-
-func sameGroup(account app.Account, group app.AccountGroup) bool {
-	return (account.GroupKey != "" && group.GroupKey != "" && account.GroupKey == group.GroupKey) ||
-		(account.AccessKeyID != "" && account.AccessKeyID == group.AccessKeyID && account.RegionID == group.RegionID)
 }
 
 // ownedByGroup reports whether this group's cloud inventory is authoritative

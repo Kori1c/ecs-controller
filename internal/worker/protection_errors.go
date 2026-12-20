@@ -44,11 +44,7 @@ func (w *Worker) handleTrafficError(ctx context.Context, client cloud.Client, ac
 	reason := protectionErrorReason(err)
 	account.TrafficAPIStatus, account.TrafficAPIMessage = "error", message
 	account.ProtectionSuspended, account.ProtectionSuspendReason = true, reason
-	month := app.BillingNow(now).Format("2006-01")
-	if account.TrafficBillingMonth != "" && account.TrafficBillingMonth != month {
-		account.TrafficUsed = 0
-	}
-	account.UpdatedAt, account.TrafficBillingMonth = now.Unix(), month
+	account.UpdatedAt, account.TrafficBillingMonth = now.Unix(), now.Format("2006-01")
 	// A previous failure notification must not suppress a CDT threshold alert.
 	// Keep the threshold alert timestamp when the previous cycle was healthy.
 	if previousReason != "" {
