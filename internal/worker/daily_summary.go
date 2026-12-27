@@ -62,6 +62,7 @@ func hasConfiguredNotificationChannel(cfg notify.EventConfig) bool {
 	}
 	return (cfg.EmailEnabled && cfg.Email != "" && cfg.SMTPHost != "") ||
 		(cfg.TelegramEnabled && cfg.TelegramToken != "" && len(notify.SplitChatIDs(cfg.TelegramChatID)) > 0) ||
+		(cfg.WxPusherEnabled && notify.ValidWxPusherSPT(cfg.WxPusherSPT)) ||
 		(cfg.WebhookEnabled && cfg.WebhookURL != "")
 }
 

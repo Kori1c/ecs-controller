@@ -62,3 +62,10 @@ test('template includes theme switcher, privacy toggle, Top-Nav, Hero Bento, uni
     assert.ok(template.includes('今日出站') && template.includes('昨日出站') && template.includes('最少保护余量') && template.includes('日均可用合计'), 'hero metrics should show traffic decision KPIs');
     assert.ok(template.includes('inst-progress-threshold'), 'instance traffic bars should show protection threshold marker');
 });
+
+test('WxPusher settings mask the personal token and expose a test action', () => {
+    assert.ok(template.includes("currentNotifyTab === 'wxpusher'"));
+    assert.ok(template.includes('v-model.trim="config.Notification.wxpusher.spt" type="password"'));
+    assert.ok(template.includes("['Notification', 'wxpusher', 'spt']"));
+    assert.ok(template.includes('action=send_test_wxpusher'));
+});

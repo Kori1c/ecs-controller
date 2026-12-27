@@ -1161,6 +1161,7 @@
                                 <div class="tab-pill-group">
                                     <button @click="currentNotifyTab = 'telegram'" class="ghost-button" :class="{ 'text-dark-button': currentNotifyTab === 'telegram' }">Telegram</button>
                                     <button @click="currentNotifyTab = 'email'" class="ghost-button" :class="{ 'text-dark-button': currentNotifyTab === 'email' }">邮件</button>
+                                    <button @click="currentNotifyTab = 'wxpusher'" class="ghost-button" :class="{ 'text-dark-button': currentNotifyTab === 'wxpusher' }">WxPusher</button>
                                     <button @click="currentNotifyTab = 'bark'" class="ghost-button" :class="{ 'text-dark-button': currentNotifyTab === 'bark' }">Bark</button>
                                     <button @click="currentNotifyTab = 'webhook'" class="ghost-button" :class="{ 'text-dark-button': currentNotifyTab === 'webhook' }">接口回调</button>
                                 </div>
@@ -1239,6 +1240,27 @@
                                         <input v-model="config.Notification.telegram.proxy_pass" type="password" class="glass-input" placeholder="代理密码">
                                     </div>
 	                                    <button @click="sendTestTelegram" class="solid-button" :disabled="testingTelegram">{{ testingTelegram ? '发送中...' : '测试 Telegram' }}</button>
+                                </div>
+
+                                <div v-if="currentNotifyTab === 'wxpusher'" class="mt-5 space-y-3">
+                                    <label class="switch-row switch-row-card flex items-center justify-between rounded-[18px] px-4 py-3 text-sm">
+                                        <span>启用 WxPusher 个人推送</span>
+                                        <span class="switch-control">
+                                            <input type="checkbox" v-model="config.Notification.wxpusher.enabled">
+                                            <span class="switch-slider"></span>
+                                        </span>
+                                    </label>
+                                    <input v-model.trim="config.Notification.wxpusher.spt" type="password" autocomplete="new-password" class="glass-input" placeholder="WxPusher 个人推送令牌（SPT）">
+                                    <p class="settings-hint">在 WxPusher 的个人推送页面获取自己的 SPT。默认仅发送事件类型，分级预警标题含预警线。不会发送账号、实例标识、IP 或原始错误。</p>
+                                    <label class="switch-row switch-row-card flex items-center justify-between rounded-[18px] px-4 py-3 text-sm">
+                                        <span>附带当前使用率、实例新状态或日报日期与数据完整性</span>
+                                        <span class="switch-control">
+                                            <input type="checkbox" v-model="config.Notification.wxpusher.details">
+                                            <span class="switch-slider"></span>
+                                        </span>
+                                    </label>
+                                    <p class="settings-hint">此通道的日报不含逐项流量。测试会真实发送一条消息，无需先保存或启用。</p>
+                                    <button type="button" @click="sendTestWxPusher" class="solid-button" :disabled="testingWxPusher">{{ testingWxPusher ? '发送中...' : '测试 WxPusher' }}</button>
                                 </div>
 
                                 <div v-if="currentNotifyTab === 'bark'" class="mt-5 space-y-3">
@@ -2647,6 +2669,11 @@
                             allowed_user_ids: '',
                             confirm_ttl: 60
                         },
+                        wxpusher: {
+                            enabled: false,
+                            spt: '',
+                            details: false
+                        },
                         bark: {
                             enabled: false,
                             server_url: 'https://api.day.app',
@@ -2742,7 +2769,7 @@
                 const restoredSettingsTab = restoredFromAboutMenu
                     ? 'about'
                     : (savedNavigation.settingsTab === 'global' ? 'protection' : savedNavigation.settingsTab);
-                const validNotifyTabs = ['telegram', 'email', 'bark', 'webhook'];
+                const validNotifyTabs = ['telegram', 'email', 'wxpusher', 'bark', 'webhook'];
                 const validLogTabs = ['action', 'heartbeat'];
                 const restoredMenu = savedNavigation.menu === 'manage'
                     ? 'status'
@@ -2876,6 +2903,7 @@
                 const statusSyncInterval = ref(600);
                 const sendingEmail = ref(false);
                 const testingTelegram = ref(false);
+                const testingWxPusher = ref(false);
                 const testingBark = ref(false);
                 const testingWebhook = ref(false);
                 const dnsBindings = ref([]);
@@ -3966,6 +3994,12 @@
                         ...next.Notification.telegram,
                         ...(payload?.Notification?.telegram || {})
                     };
+                    next.Notification.wxpusher = {
+                        enabled: false,
+                        spt: '',
+                        details: false,
+                        ...(payload?.Notification?.wxpusher || {})
+                    };
                     next.Notification.bark = {
                         ...next.Notification.bark,
                         ...(payload?.Notification?.bark || {})
@@ -4603,6 +4637,7 @@
                                     ['Notification', 'password'],
                                     ['Notification', 'telegram', 'token'],
                                     ['Notification', 'telegram', 'proxy_pass'],
+                                    ['Notification', 'wxpusher', 'spt'],
                                     ['Notification', 'bark', 'device_key'],
                                     ['Notification', 'bark', 'basic_pass'],
                                     ['Ddns', 'cloudflare', 'token'],
@@ -5602,6 +5637,22 @@
                     }
                 };
 
+                const sendTestWxPusher = async () => {
+                    testingWxPusher.value = true;
+                    try {
+                        const res = await fetch('index.php?action=send_test_wxpusher', {
+                            method: 'POST',
+                            body: JSON.stringify({ wxpusher: { spt: config.value.Notification.wxpusher.spt } })
+                        });
+                        const data = await res.json();
+                        openAlert(data.success ? data.message : `发送失败：${data.message}`, data.success ? 'success' : 'error');
+                    } catch {
+                        openAlert('发送请求失败', 'error');
+                    } finally {
+                        testingWxPusher.value = false;
+                    }
+                };
+
                 const sendTestBark = async () => {
                     testingBark.value = true;
                     try {
@@ -6355,6 +6406,7 @@
                     statusInstances,
                     systemLogs,
                     testingTelegram,
+                    testingWxPusher,
                     testingBark,
                     testingWebhook,
                     dnsBindings,
@@ -6442,6 +6494,7 @@
                     clearLogo,
                     sendTestEmail,
                     sendTestTelegram,
+                    sendTestWxPusher,
                     sendTestBark,
                     sendTestWebhook,
                     addDnsBinding,

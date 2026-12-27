@@ -59,6 +59,7 @@ func TestSettingsSecretsSupportClearKeepAndOmitted(t *testing.T) {
 		key  string
 		path []string
 	}{
+		{"notify_wxpusher_spt", []string{"Notification", "wxpusher", "spt"}},
 		{"notify_tg_token", []string{"Notification", "telegram", "token"}},
 		{"notify_tg_proxy_pass", []string{"Notification", "telegram", "proxy_pass"}},
 		{"notify_password", []string{"Notification", "password"}},
@@ -97,5 +98,33 @@ func TestSettingsSecretsSupportClearKeepAndOmitted(t *testing.T) {
 				t.Fatal("explicitly cleared secret came back")
 			}
 		})
+	}
+}
+
+func TestWxPusherSettings(t *testing.T) {
+	srv, st := logsTestServer(t)
+	wx := map[string]any{"enabled": true, "details": true, "spt": "invalid"}
+	settings := map[string]any{"Notification": map[string]any{"wxpusher": wx}}
+	if srv.saveConfig(settings) == nil {
+		t.Fatal("invalid token accepted")
+	}
+	wx["spt"] = "SPT_example"
+	if err := srv.saveConfig(settings); err != nil {
+		t.Fatal(err)
+	}
+	stored := st.GetSetting("notify_wxpusher_spt", "")
+	if stored == "" || stored == "SPT_example" {
+		t.Fatal("expected sealed SPT")
+	}
+	got := notificationSettings(st.Settings())["wxpusher"].(map[string]any)
+	if got["spt"] != "********" || got["enabled"] != true || got["details"] != true {
+		t.Fatal("wrong public settings")
+	}
+	wx["spt"] = "********"
+	if err := srv.saveConfig(settings); err != nil || st.GetSetting("notify_wxpusher_spt", "") != stored {
+		t.Fatal("mask changed the token")
+	}
+	if !srv.mutating("send_test_wxpusher") {
+		t.Fatal("test send must require CSRF protection")
 	}
 }

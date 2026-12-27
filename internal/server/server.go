@@ -519,7 +519,7 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.fetchInstances(w, data)
 	case "test_account":
 		s.testAccount(w, r, data)
-	case "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark":
+	case "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "send_test_wxpusher":
 		s.testNotification(w, action, data)
 	default:
 		s.error(w, 404, "未知操作")
@@ -932,6 +932,17 @@ func (s *Server) saveConfig(data map[string]any) error {
 			return err
 		}
 	}
+	if notifications, ok := data["Notification"].(map[string]any); ok {
+		if wx, ok := notifications["wxpusher"].(map[string]any); ok && truthy(wx["enabled"]) {
+			token, _ := wx["spt"].(string)
+			if _, present := wx["spt"]; !present || token == "********" {
+				token, _ = s.Store.OpenSecret(s.Store.GetSetting("notify_wxpusher_spt", ""))
+			}
+			if !notify.ValidWxPusherSPT(token) {
+				return fmt.Errorf("启用 WxPusher 前请填写有效的个人推送令牌（SPT）")
+			}
+		}
+	}
 	brandName := "ECS 控制台"
 	if brand, ok := data["AppBrand"].(map[string]any); ok {
 		brandName = strings.TrimSpace(stringValue(brand["name"]))
@@ -1061,6 +1072,17 @@ func (s *Server) saveConfig(data map[string]any) error {
 				if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
 					return err
 				}
+			}
+		}
+		if wx, ok := notify["wxpusher"].(map[string]any); ok {
+			if err := s.saveSecretField("notify_wxpusher_spt", wx, "spt"); err != nil {
+				return err
+			}
+			if err := s.Store.SetSetting("notify_wxpusher_details", bool01(wx["details"])); err != nil {
+				return err
+			}
+			if err := s.Store.SetSetting("notify_wxpusher_enabled", bool01(wx["enabled"])); err != nil {
+				return err
 			}
 		}
 		if bark, ok := notify["bark"].(map[string]any); ok {
@@ -2087,6 +2109,17 @@ func (s *Server) testNotification(w http.ResponseWriter, action string, data map
 				}
 			}
 		}
+	case "send_test_wxpusher":
+		cfg, _ := data["wxpusher"].(map[string]any)
+		token := stringValue(cfg["spt"])
+		if token == "********" {
+			token, _ = s.Store.OpenSecret(s.Store.GetSetting("notify_wxpusher_spt", ""))
+		}
+		err = notify.SendWxPusher(ctx, token, notify.Event{Title: "WxPusher 测试通知"}, false)
+		if err == nil {
+			s.json(w, 200, map[string]any{"success": true, "message": "WxPusher 已受理，请在设备上确认收件"})
+			return
+		}
 	case "send_test_bark":
 		cfg, _ := data["bark"].(map[string]any)
 		settings := s.Store.Settings()
@@ -2210,7 +2243,7 @@ func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 }
 func (s *Server) mutating(a string) bool {
 	switch a {
-	case "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "control_instance", "delete_instance", "replace_instance_ip", "confirm_eip_swap", "rollback_eip_swap", "recover_soft_fuse", "save_instance_window", "save_dns_binding", "delete_dns_binding", "sync_dns_bindings", "create_api_key", "delete_api_key", "run_remote_backup", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "start_update", "passkey_register_start", "passkey_register_finish", "create_backup", "restore_backup":
+	case "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "control_instance", "delete_instance", "replace_instance_ip", "confirm_eip_swap", "rollback_eip_swap", "recover_soft_fuse", "save_instance_window", "save_dns_binding", "delete_dns_binding", "sync_dns_bindings", "create_api_key", "delete_api_key", "run_remote_backup", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "send_test_wxpusher", "start_update", "passkey_register_start", "passkey_register_finish", "create_backup", "restore_backup":
 		return true
 	}
 	return false
@@ -2317,6 +2350,11 @@ func notificationSettings(m map[string]string) map[string]any {
 			"request_type": fallback(m["notify_wh_request_type"], "JSON"),
 			"headers":      m["notify_wh_headers"],
 			"body":         m["notify_wh_body"],
+		},
+		"wxpusher": map[string]any{
+			"enabled": settingBool(m["notify_wxpusher_enabled"], false),
+			"spt":     masked(m["notify_wxpusher_spt"]),
+			"details": settingBool(m["notify_wxpusher_details"], false),
 		},
 		"bark": map[string]any{
 			"enabled":    settingBool(m["notify_bark_enabled"], false),

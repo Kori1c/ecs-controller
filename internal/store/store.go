@@ -382,7 +382,7 @@ func (s *Store) migratePlaintextSecrets() error {
 		}
 	}
 
-	for _, key := range []string{"notify_password", "notify_tg_token", "notify_tg_proxy_pass", "ddns_cf_token", "notify_bark_device_key", "notify_bark_basic_pass", "ddns_secret", "remote_backup_password", "remote_backup_webdav_pass", "remote_backup_s3_secret_key"} {
+	for _, key := range []string{"notify_password", "notify_tg_token", "notify_tg_proxy_pass", "ddns_cf_token", "notify_bark_device_key", "notify_bark_basic_pass", "notify_wxpusher_spt", "ddns_secret", "remote_backup_password", "remote_backup_webdav_pass", "remote_backup_s3_secret_key"} {
 		var value string
 		err := s.DB.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&value)
 		if errors.Is(err, sql.ErrNoRows) || value == "" || strings.HasPrefix(value, "ENC1") {
