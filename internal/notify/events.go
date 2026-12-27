@@ -39,6 +39,10 @@ type EventConfig struct {
 	WebhookHeaders string
 	WebhookBody    string
 
+	WxPusherEnabled bool
+	WxPusherSPT     string
+	WxPusherDetails bool
+
 	BarkEnabled   bool
 	BarkServerURL string
 	BarkDeviceKey string
@@ -98,6 +102,9 @@ func ConfigFromSettings(settings map[string]string, openSecret func(string) (str
 		WebhookType:     settings["notify_wh_request_type"],
 		WebhookHeaders:  settings["notify_wh_headers"],
 		WebhookBody:     settings["notify_wh_body"],
+		WxPusherEnabled: settingBool(settings["notify_wxpusher_enabled"], false),
+		WxPusherSPT:     open(settings["notify_wxpusher_spt"]),
+		WxPusherDetails: settingBool(settings["notify_wxpusher_details"], false),
 		BarkEnabled:     settingBool(settings["notify_bark_enabled"], false),
 		BarkServerURL:   settings["notify_bark_server_url"],
 		BarkDeviceKey:   open(settings["notify_bark_device_key"]),
@@ -197,6 +204,14 @@ func (d Dispatcher) Dispatch(ctx context.Context, event Event) error {
 			} else {
 				succeeded++
 			}
+		}
+	}
+	if d.Config.WxPusherEnabled {
+		attempts++
+		if err := SendWxPusher(ctx, d.Config.WxPusherSPT, event, d.Config.WxPusherDetails); err != nil {
+			errs = append(errs, "WxPusher: "+err.Error())
+		} else {
+			succeeded++
 		}
 	}
 	if len(errs) == 0 {
